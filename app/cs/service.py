@@ -22,11 +22,12 @@ from app.cs.harness.context import ContextManager
 from app.cs.harness.loop import LoopDeps, run_domain_loop
 from app.cs.harness.ports import ToolEnv
 from app.cs.harness.trace import TraceSink
-from app.cs.router import route
+from app.cs.router import RouteResult, route
 from app.cs.state import CSState, PendingAction, PendingActionKind, Stage, now_iso
 from app.cs.store.lock import release_lock, try_lock
 from app.cs.synthesize import finalize_text, synthesize
-from app.cs.text import extract_anchors, extract_entities, is_cancel, is_confirm, normalize
+from app.cs.text import (CASE_NO_RE, extract_anchors, extract_entities, is_cancel,
+                         is_confirm, normalize, pick_ordinal)
 
 # 建单类别由规则推断，不让模型自由填：类别直接决定派给谁，
 # 模型填错就会派错人，而这个错误坐席要花半天才发现。
@@ -43,6 +44,43 @@ def infer_category(text: str) -> str:
     for pattern, cat in _CATEGORY_RULES:
         if pattern.search(text or ""):
             return cat
+
+
+def carried_case(turns: list[dict]) -> str:
+    """上一轮用户亲口说过的单号。
+
+    只从 **user** 消息里取：assistant 的追问会把两三个候选单号都念一遍，
+    从那里继承等于随机挑一张，比不继承更危险。
+
+    注意不能只用 `CASE_NO_RE`（只认 BX 加 10 位数字）：库里大量是 N5GAP002 这种
+    人工命名单号，只认正则等于这条继承永远不生效——第一版就是这么白写的。
+    """
+    from app.cs.text import case_tokens
+
+    for t in reversed(turns or []):
+        if (t.get("role") or "") != "user":
+            continue
+        c = t.get("content") or ""
+        nos = CASE_NO_RE.findall(c) or case_tokens(c)
+        if nos:
+            return nos[-1]
+    return ""
+
+
+def resolve_clarify(query: str, candidates: list[dict]) -> str:
+    """用户对"哪一张"的回答：说序号或直接说单号，都算答清了。"""
+    if not candidates:
+        return ""
+    nos = [str(c.get("case_no") or "") for c in candidates]
+    for n in CASE_NO_RE.findall(query or ""):
+        if n in nos:
+            return n
+    from app.cs.text import case_tokens
+    for t in case_tokens(query or ""):
+        if t in [x.upper() for x in nos]:
+            return t
+    idx = pick_ordinal(query, len(candidates))
+    return nos[idx - 1] if idx else ""
     return "OTHER"
 
 
@@ -132,18 +170,72 @@ class CsService:
                 and pending.kind == PendingActionKind.CONFIRM_CREATE_TICKET.value):
             return self._execute_ticket(session_id, state, turn_count, pending, env)
 
+        # ②'' 上一轮问过"哪一张"：用户回"第2张"或直接报单号，就地解决。
+        # 不解析这一步，追问就变成死循环——问完还是问，员工会直接关掉窗口。
+        forced = ""
+        if pending is not None and pending.kind == PendingActionKind.CLARIFY_CASE.value:
+            cands = (pending.payload or {}).get("candidates") or []
+            chosen = resolve_clarify(state.normalized, cands)
+            if chosen:
+                state.entities["case_no"] = [chosen]
+                forced = (pending.payload or {}).get("domain") or "progress"
+                route_res = RouteResult(domain=forced, confidence=0.99,
+                                        reason="CLARIFY_RESOLVED", case_no=chosen)
+                pending = None                     # 已解决，别再让下游当成还有待办
+                # 循环看到的是"用户这句话"。原话可能只有"第2张"，单号并不在字面上，
+                # 模型无从判断查哪一张；把解析结果补进这句话，别让它去猜。
+                state.query = f"{state.query}（指的是 {chosen}）"
+            else:
+                # 没答清（问了别的事）→ 丢掉这次澄清，按正常路由走，别把上一条追问挂死
+                pending = None
+
         # ③ 路由
-        route_res = route(state.normalized, viewer, env, state.entities,
-                          model=self.model, pending=pending)
+        if not forced:
+            route_res = route(state.normalized, viewer, env, state.entities,
+                              model=self.model, pending=pending,
+                              carried=carried_case(turns))
+        state.pending_action = pending          # 澄清已解决的话，这里要跟着清掉
         state.intent = route_res.domain
         state.stage = Stage.ROUTED
 
-        # ④ 需要澄清（多张在途单）：写 pending_action，直接问，不调模型
+        # 单号是"继承"来的、原话字面上没有 → 补进本轮这句话。
+        # 否则模型看到的用户输入是"那它到哪一步了"，只能猜，猜错就是答错别人的单。
+        if route_res.case_no and route_res.case_no not in (state.query or ""):
+            state.query = f"{state.query}（指的是 {route_res.case_no}）"
+
+        # ④ 用户明确报了一个查不到/无权看的单号：直接说查不到，不解释原因。
+        # 不换一张他自己的单来答，也不确认"这个单号存在"（那本身就是信息泄露）。
+        if route_res.unavailable:
+            return self._persist_simple(
+                session_id, state, turn_count,
+                answer=(f"你说的 {route_res.unavailable} 我这边查不到。"
+                        f"如果是单号抄错了，麻烦核对一下；确实有这张单但看不到，"
+                        f"通常是权限范围的问题，可以让我转人工核对。"),
+                stage=Stage.ANSWERED, clear_pending=True, intent=route_res.domain,
+            )
+
+        # ⑤ 无身份还想查单据：不进域循环。
+        # 进去只会连撞 NOT_FOUND，留下一堆 DEGRADED 和知识缺口记录，
+        # 把 Curator 的信号源污染成"大家在问不存在的东西"，实际只是没登录。
+        if route_res.domain in ("progress", "service") and not route_res.case_no:
+            from app.cs.identity import scope_of
+            if scope_of(viewer).is_empty:
+                return self._persist_simple(
+                    session_id, state, turn_count,
+                    answer=("查单据要先用公司账号登录，我这边才能确认这些单是不是你的。"
+                            "制度类的问题不用登录，你可以直接问。"),
+                    stage=Stage.ANSWERED, clear_pending=True, intent=route_res.domain,
+                )
+
+        # ⑥ 需要澄清（多张在途单 / 报了个认不出的单号）：写 pending_action，直接问，不调模型
         if route_res.clarify:
             pa = PendingAction(
                 kind=PendingActionKind.CLARIFY_CASE.value,
                 payload={"candidates": route_res.clarify.get("candidates") or [],
-                         "question": route_res.clarify.get("question", "")},
+                         "question": route_res.clarify.get("question", ""),
+                         # 记住是哪个域问的：用户回"第2张"时要回到同一个域继续办，
+                         # 而不是重新猜一遍意图
+                         "domain": route_res.domain},
                 asked_at=now_iso(),
             )
             return self._persist_simple(
@@ -178,22 +270,25 @@ class CsService:
 
         # ⑤ 域循环
         spec = get_domain(route_res.domain)
-        self.ctx.set_turns(turns)
-        if tickets:
-            # 跨会话记忆：把未关闭工单交给 provider，不占轮次
-            for p in self.ctx.providers:
-                if hasattr(p, "open_tickets"):
-                    p.open_tickets = tickets
-                    break
+        # 本次请求独立的上下文实例：provider 上带请求级状态（工单、近轮），
+        # 共用会让上一轮/上一个会话的东西串进这一轮的窗口。
+        ctx = self.ctx.fork()
+        ctx.set_turns(turns)
+        # 必须无条件写（包括空列表）：有 `if tickets:` 判断的话，本轮没有工单时
+        # 上一轮的工单会原样留在 provider 里继续被装配。
+        for p in ctx.providers:
+            if hasattr(p, "open_tickets"):
+                p.open_tickets = tickets
+                break
 
         sink = TraceSink()
-        deps = LoopDeps(model=self.model, registry=registry, ctx=self.ctx,
+        deps = LoopDeps(model=self.model, registry=registry, ctx=ctx,
                         sink=sink, env=env, user_confirmed=user_confirmed)
         outcome = run_domain_loop(spec, state, deps)
 
         # 调试用：CS_DEBUG=1 时打印模型实际看到的窗口（含证据段是否装配上）
         if os.getenv("CS_DEBUG") == "1":
-            for m in self.ctx.build(spec, state, outcome.evidence):
+            for m in ctx.build(spec, state, outcome.evidence):
                 print(f"[cs:{m['role']}] {m['content'][:200]}")
 
         # ⑥ 收口（0 次模型）
@@ -215,7 +310,7 @@ class CsService:
         new_summary = summary
         if turn_count and (turn_count + 1) % 6 == 0:
             anchors = extract_anchors("\n".join(m.get("content", "") for m in turns))
-            new_summary = self.ctx.summarize(turns, summary, anchors)
+            new_summary = ctx.summarize(turns, summary, anchors)
 
         with dao_scope() as dao:
             dao.append_message(session_id, "assistant", result["answer"], result["clauses"])
@@ -228,7 +323,7 @@ class CsService:
             # 轨迹落库：这张表就是 ReplayModel 的数据源
             for e in outcome.evidence:
                 name = e.get("tool") or ""
-                if not name or name == "_stop" or not e.get("round"):
+                if not name or name == "_hint" or not e.get("round"):
                     continue
                 dao.append_trace(
                     session_id=session_id, domain=spec.name, round_no=int(e["round"]),

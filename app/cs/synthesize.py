@@ -44,7 +44,7 @@ def render_answer(state, outcome, spec) -> str:
     宁可给一句"没查到"，也不能让它编。
     """
     ok = [e for e in (getattr(outcome, "evidence", None) or [])
-          if e.get("ok") and e.get("tool") != "_stop"]
+          if e.get("ok") and e.get("tool") != "_hint"]
     if not ok:
         return ("这次没有查到能支撑回答的信息。"
                 "你可以换个说法再问，或者让我帮你转人工，由同事核对后回复你。")

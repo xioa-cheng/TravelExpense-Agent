@@ -29,7 +29,7 @@ class ReplayModel:
             if r <= 0:
                 continue
             name = t.get("tool_name") or ""
-            if not name or name == "_stop":
+            if not name or name == "_hint":
                 continue
             self.by_round[r].append({"name": name, "arguments": t.get("args") or {}})
         self.rounds = sorted(self.by_round)

@@ -24,7 +24,9 @@ POLICY = DomainSpec(
         "4. 回答控制在 3 句以内，先说结论，再说依据。"
     ),
     toolset=("get_policy_clause",),
-    max_rounds=2,
+    # 3 轮而不是 2：要给"模型第一轮不查就答、被打回一次"留出余量，
+    # 否则纠正一次就把轮数用光，反而只剩兜底。
+    max_rounds=3,
     must_call=("get_policy_clause",),
     enough_evidence=lambda state, ev: any(e.get("tool") == "get_policy_clause" for e in ev),
 )
@@ -38,7 +40,9 @@ PROGRESS = DomainSpec(
         "2. 如果用户问『卡在哪/是不是不正常』，再调 diagnose_case_blocker；\n"
         "3. 如果用户问金额变少，调 explain_deduction，把申报/核定/批准三个数摆出来；\n"
         "4. 只说查到的事实，并给出今天就能做的下一步；\n"
-        "5. 不承诺到账时间，不替审批人表态。"
+        "5. **回答控制在 200 字以内、4 句以内**：先说结论，再说下一步。"
+        "不写标题、不用 markdown 加粗、不罗列大段清单——员工是在手机上看的；\n"
+        "6. 不承诺到账时间，不替审批人表态。"
     ),
     toolset=("get_case_status", "get_case_detail", "explain_deduction", "diagnose_case_blocker"),
     max_rounds=3,

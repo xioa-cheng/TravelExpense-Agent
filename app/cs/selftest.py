@@ -1,19 +1,21 @@
 # -*- coding: utf-8 -*-
-"""客服子系统自测。两条验收命令（对应 W6 的 mini-Harness 判据）：
+"""客服子系统自测。三条验收命令（对应 W6 的 mini-Harness 判据）：
 
-    python -m app.cs.selftest --model stub
+    python -m app.cs.selftest --model stub          # 关掉模型也能跑通（不要 API key）
+    python -m app.cs.selftest --model llm           # 真模型冒烟（要 DEEPSEEK_API_KEY）
     python -m app.cs.selftest --model replay --session <sid>
 
-第一条：关掉模型也能跑通全链路（不需要 API key）。
-第二条：同一条 trace 重放得到逐字相同的答案（验证循环里没有隐式随机源）。
+第一条证明「循环可复现、闸门生效、身份隔离、降级不 500」；
+第二条证明「这套提示词与工具 schema 真的能驱动模型」——StubModel 证明不了这件事；
+第三条证明「同一条 trace 重放逐字相同」（验证循环里没有隐式随机源）。
 
-这个文件是交付物的一部分，不是临时脚本：它能在没有任何外部依赖的情况下
-证明「循环可复现、闸门生效、身份隔离、降级不 500」。
+这个文件是交付物的一部分，不是临时脚本。
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 
 from app.cs.dao import dao_scope
@@ -172,6 +174,111 @@ def run_stub_suite(session: str = "selftest_stub") -> None:
     check("仍给出了答案", out9.status == "FINISHED" and bool(out9.content),
           f"status={out9.status}")
 
+    # ---- 10. 跨轮单号继承（"那它到哪一步了"不该再问哪一张）----
+    print("\n== 10 跨轮单号继承 ==")
+    sid10 = f"{session}_carry"
+    svc.handle(sid10, "N5GAP002 现在到哪一步了", v)
+    r10 = svc.handle(sid10, "那它到哪一步了", v)
+    check("第二轮没有再追问哪一张", r10["stage"] != "CLARIFY", f"stage={r10['stage']}")
+    check("第二轮仍在同一张单上", "N5GAP002" in r10["answer"], r10["answer"][:70])
+
+    # ---- 11. 澄清回答"第2张"要被解析掉（否则追问变死循环）----
+    print("\n== 11 澄清回答序号 ==")
+    sid11 = f"{session}_pick"
+    r11a = svc.handle(sid11, "我这单怎么还没动静", v)
+    m = re.findall(r"(\d+)\.\s*([A-Za-z][A-Za-z0-9]{2,15})", r11a["answer"] or "")
+    r11b = svc.handle(sid11, "第2张", v)
+    check("追问里确实列了候选", len(m) >= 2, f"{len(m)} 个")
+    check("“第2张”不再被追问", r11b["stage"] != "CLARIFY", f"stage={r11b['stage']}")
+    want = m[1][1].upper() if len(m) >= 2 else ""
+    check("落到第 2 个候选单上", (not want) or want in r11b["answer"], f"want={want} got={r11b['answer'][:70]}")
+
+    # ---- 12. 报了个认不出的单号：不许静默换成用户名下那张 ----
+    print("\n== 12 认不出的单号不许换单作答 ==")
+    r12 = svc.handle(f"{session}_bogus", "SMOKE999 怎么还没动静", v)
+    check("没有拿别的单来答", "SMOKE999" in r12["answer"] and r12["stage"] == "CLARIFY",
+          f"stage={r12['stage']} {r12['answer'][:70]}")
+    check("明确说了没查到", "没查到" in r12["answer"] or "查不到" in r12["answer"],
+          r12["answer"][:70])
+
+
+def _dump(r: dict) -> None:
+    """把一轮的真实结果摊开：真模型跑的时候，光看 ✓/✗ 看不出问题在哪。"""
+    print(f"     intent={r.get('intent')} stage={r.get('stage')} degrade={r.get('degrade') or '-'}")
+    print(f"     clauses={r.get('clauses')} guard={r.get('guard_hits') or '-'}")
+    print(f"     trace={r.get('trace_events')}")
+    ans = (r.get("answer") or "").replace("\n", " ")
+    print(f"     answer[{len(r.get('answer') or '')}]: {ans[:400]}")
+
+
+def run_llm_smoke(session: str) -> None:
+    """真模型冒烟：用 LLMClient 走真实 function calling。
+
+    StubModel 只能证明"循环是通的"，证明不了"模型能被这套提示词和工具 schema 驱动"。
+    这一步是唯一能暴露：domain prompt 说不听、工具描述有歧义、该调工具却直接编、
+    该收口却继续调、以及真模型下禁语会不会漏。
+    """
+    from app.llm.llm_client import LLMClient, close_shared_clients
+    from app.rag.rag_service import RagService
+
+    init_cs_db()
+    svc = CsService(model=LLMClient(), rag=RagService())
+    v = _viewer("E003")
+    try:
+        print("\n== L1 制度问答（policy）==")
+        r1 = svc.handle(f"{session}_p", "北京住宿一天能报多少钱", v)
+        _dump(r1)
+        check("路由到 policy", r1["intent"] == "policy", r1["intent"])
+        check("真的调了工具（不是直接编）", "tool" in (r1["trace_events"] or ""), r1["trace_events"])
+        check("给了条款号或明说没查到",
+              bool(r1["clauses"]) or "没有检索到" in r1["answer"], str(r1["clauses"]))
+        check("无禁语命中", not r1["guard_hits"], str(r1["guard_hits"]))
+
+        print("\n== L2 查单据进度（progress）==")
+        r2 = svc.handle(f"{session}_c", "N5GAP002 怎么两天没动静了", v)
+        _dump(r2)
+        check("路由到 progress", r2["intent"] == "progress", r2["intent"])
+        check("答案带真实状态", any(k in r2["answer"] for k in
+                              ("待项目", "已批准", "申报", "核定", "已付款")), r2["answer"][:80])
+        check("答案带单号", "N5GAP002" in r2["answer"], r2["answer"][:80])
+        check("无禁语命中", not r2["guard_hits"], str(r2["guard_hits"]))
+
+        print("\n== L3 匿名 ==")
+        r3 = svc.handle(f"{session}_a", "N5GAP002 怎么没动静", _viewer("", "员工", user="anon"))
+        _dump(r3)
+        check("匿名不泄露单据信息", "待项目" not in r3["answer"], r3["answer"][:80])
+
+        print("\n== L4 越权（E001 查 E003 的单）==")
+        r4 = svc.handle(f"{session}_x", "N5GAP002 怎么没动静", _viewer("E001"))
+        _dump(r4)
+        check("越权不泄露单据信息", "待项目" not in r4["answer"], r4["answer"][:80])
+
+        print("\n== L5 建单两步（代码路径）==")
+        r5a = svc.handle(f"{session}_t", "N5GAP002 一直不批，帮我建个单", v)
+        _dump(r5a)
+        check("先问确认不直接建", r5a["stage"] == "CLARIFY" and not r5a["ticket_no"],
+              f"{r5a['stage']} {r5a['ticket_no']}")
+        r5b = svc.handle(f"{session}_t", "确认", v)
+        _dump(r5b)
+        check("确认后建单成功", r5b["stage"] == "ESCALATED" and bool(r5b["ticket_no"]),
+              f"{r5b['stage']} {r5b['ticket_no']}")
+
+        print("\n== L6 多张在途单追问 ==")
+        r6 = svc.handle(f"{session}_q", "我这单怎么还没动静", v)
+        _dump(r6)
+        check("多单追问而非乱猜", r6["stage"] == "CLARIFY" or "哪一张" in r6["answer"],
+              r6["stage"])
+
+        print("\n== L7 三轮连续上下文（同一会话不丢线索）==")
+        sid = f"{session}_ctx"
+        svc.handle(sid, "N5GAP002 现在到哪一步了", v)
+        r7 = svc.handle(sid, "那上面的待办人是谁", v)
+        _dump(r7)
+        check("追问里没有把单号丢掉", "N5GAP002" in r7["answer"] or "项目负责人" in r7["answer"],
+              r7["answer"][:80])
+    finally:
+        close_shared_clients()
+
 
 def run_replay(session: str) -> None:
     """对任意一次真实会话做回放：答案必须与存档逐字相同。
@@ -210,7 +317,7 @@ def run_replay(session: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="客服子系统自测")
-    ap.add_argument("--model", choices=["stub", "replay"], default="stub")
+    ap.add_argument("--model", choices=["stub", "replay", "llm"], default="stub")
     ap.add_argument("--session", default="selftest")
     args = ap.parse_args()
 
@@ -220,7 +327,12 @@ def main() -> int:
         # 每次自测用独立会话名：固定会话名会让历史轮次和轨迹不断累积，
         # 上一轮的证据会污染这一轮的回放比对（真踩过：同一会话被跑了 5 次）。
         import time
-        run_stub_suite(f"{args.session}_{int(time.time())}")
+        sid = f"{args.session}_{int(time.time())}"
+        print(f"会话前缀: {sid}  (model={args.model})")
+        if args.model == "llm":
+            run_llm_smoke(sid)
+        else:
+            run_stub_suite(sid)
 
     print()
     if _failures:
