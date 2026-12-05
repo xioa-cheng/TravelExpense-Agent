@@ -9,3 +9,4 @@ pyyaml
 jieba
 sqlite-vec
 httpx
+redis>=5.0

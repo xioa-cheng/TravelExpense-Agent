@@ -334,6 +334,40 @@ def run_llm_smoke(session: str) -> None:
         close_shared_clients()
 
 
+def run_lock_check() -> None:
+    """会话锁检查：Redis 在就用 Redis，不在就明确降到表锁。
+
+    "降级"和"故障"必须能区分：Redis 没起时客服照常工作（表锁），
+    但如果谁也不说，运维会以为一直在用 Redis。所以这条检查第一句就报后端。
+    """
+    import time
+
+    from app.cs.store.lock import backend, lock_stats, redis_url, release_lock, try_lock
+
+    init_cs_db()
+    url = redis_url()
+    b = backend()
+    print(f"  配置地址: {url or '（未配置，走表锁）'}")
+    print(f"  实际后端: {b}")
+
+    sid = f"lockcheck_{int(time.time())}"
+    check("能拿到锁", try_lock(sid, "ownerA"), b)
+    check("同一会话第二把拿不到", not try_lock(sid, "ownerB"), "互斥生效")
+    sid2 = sid + "_2"
+    check("不同会话互不影响", try_lock(sid2, "ownerB"), "独立")
+    release_lock(sid, "ownerA")
+    release_lock(sid2, "ownerB")
+    check("释放后可以重新获取", try_lock(sid, "ownerC"), "可重入")
+    release_lock(sid, "ownerC")
+    check("表里没有残留锁", lock_stats()["rows"] == 0, str(lock_stats()))
+
+    if b != "redis":
+        print("\n  ! 当前走的是表锁（降级路径）。要切到 Redis：")
+        print("      docker run -d --name cs-redis -p 6379:6379 redis:7-alpine")
+        print("      export CS_REDIS_URL=redis://127.0.0.1:6379/0")
+        print("      python -m app.cs.selftest --check lock")
+
+
 def run_replay(session: str) -> None:
     """对任意一次真实会话做回放：答案必须与存档逐字相同。
 
@@ -372,8 +406,20 @@ def run_replay(session: str) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="客服子系统自测")
     ap.add_argument("--model", choices=["stub", "replay", "llm"], default="stub")
+    ap.add_argument("--check", choices=["lock"], default=None,
+                    help="只做某一项基础设施检查（lock：会话锁后端）")
     ap.add_argument("--session", default="selftest")
     args = ap.parse_args()
+
+    if args.check == "lock":
+        print("== 会话锁后端 ==")
+        run_lock_check()
+        print()
+        if _failures:
+            print(f"{FAIL} 失败 {len(_failures)} 项：{_failures}")
+            return 1
+        print(f"{PASS} 全部通过")
+        return 0
 
     if args.model == "replay":
         run_replay(args.session)
