@@ -1,0 +1,334 @@
+# -*- coding: utf-8 -*-
+"""CsService：一次会话的编排。抢锁 → 装配 → 路由 → 域循环 → 收口 → 落库。
+
+七段，每段只做一件事。刻意不做的事：这里不调模型润色答案（那是 synthesize 的活），
+也不做跨域协商（域间不通信，需要两域就串行两域）。
+
+降级原则：十种故障都不许变成 500。客服入口出 500 的伤害比答错一次大十倍——
+员工会认定"系统又坏了"，然后回微信问人，这个入口就废了。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import uuid
+from dataclasses import replace
+
+from app.cs import tools as registry
+from app.cs.dao import dao_scope
+from app.cs.domains.specs import get_domain
+from app.cs.harness.context import ContextManager
+from app.cs.harness.loop import LoopDeps, run_domain_loop
+from app.cs.harness.ports import ToolEnv
+from app.cs.harness.trace import TraceSink
+from app.cs.router import route
+from app.cs.state import CSState, PendingAction, PendingActionKind, Stage, now_iso
+from app.cs.store.lock import release_lock, try_lock
+from app.cs.synthesize import finalize_text, synthesize
+from app.cs.text import extract_anchors, extract_entities, is_cancel, is_confirm, normalize
+
+# 建单类别由规则推断，不让模型自由填：类别直接决定派给谁，
+# 模型填错就会派错人，而这个错误坐席要花半天才发现。
+_CATEGORY_RULES = (
+    (re.compile(r"上传|附件|传不上|材料|发票|扫描"), "UPLOAD_FAIL"),
+    (re.compile(r"不批|没人批|审批|领导|催|拖着"), "APPROVAL_STUCK"),
+    (re.compile(r"核减|少算|少了|扣|金额不对"), "DEDUCTION_DISPUTE"),
+    (re.compile(r"没到账|到账|打款|付款|批次"), "PAYMENT_DELAY"),
+    (re.compile(r"制度|规定|标准|口径|能不能报"), "POLICY_UNCLEAR"),
+)
+
+
+def infer_category(text: str) -> str:
+    for pattern, cat in _CATEGORY_RULES:
+        if pattern.search(text or ""):
+            return cat
+    return "OTHER"
+
+
+class CsService:
+    def __init__(self, model, rag=None, ro_scope=None, ctx: ContextManager | None = None) -> None:
+        if model is None:
+            # 不做静默降级：没有模型就是配错了，让它早点暴露。
+            # 自测时显式传 StubModel —— 那是"故意没有模型"，不是"忘了配"。
+            raise ValueError("CsService 需要 model（生产传 LLMClient，自测传 StubModel）")
+        from app.db.readonly import ro_session_scope
+
+        self.model = model
+        self.rag = rag
+        self.ro_scope = ro_scope or ro_session_scope
+        self.ctx = ctx or ContextManager(model=model)
+        self.env = ToolEnv(rag=rag, ro_scope=self.ro_scope, dao_factory=dao_scope)
+
+    # ------------------------------------------------------------------
+    def handle(self, session_id: str, query: str, viewer, owner: str | None = None) -> dict:
+        """处理一句话，返回结构化结果。同步实现，SSE 由 api 层用线程池包。"""
+        query = (query or "").strip()
+        if not query:
+            return {"answer": "请把问题说得具体一点，比如『北京住宿一天能报多少』。",
+                    "stage": Stage.ANSWERED.value, "intent": "", "clauses": [],
+                    "suggestions": [], "ticket_no": "", "degrade": "", "trace_id": ""}
+
+        owner = owner or uuid.uuid4().hex[:8]
+        if not try_lock(session_id, owner):
+            # 抢不到不排队：排队对用户表现为"卡住了"
+            return {"answer": "上一条还在处理，稍等一下再发。",
+                    "stage": Stage.INTAKE.value, "intent": "", "clauses": [],
+                    "suggestions": [], "ticket_no": "", "degrade": "BUSY",
+                    "trace_id": ""}
+
+        try:
+            return self._run(session_id, query, viewer)
+        except Exception as exc:                    # 兜底：绝不 500
+            return {"answer": "这次没处理成功，你可以再发一次，或者让我帮你转人工。",
+                    "stage": Stage.DEGRADED.value, "intent": "", "clauses": [],
+                    "suggestions": [{"label": "转人工", "action": "escalate"}],
+                    "ticket_no": "", "degrade": f"SERVICE_ERROR:{type(exc).__name__}",
+                    "trace_id": ""}
+        finally:
+            release_lock(session_id, owner)
+
+    # ------------------------------------------------------------------
+    def _run(self, session_id: str, query: str, viewer) -> dict:
+        uid = viewer.user_id or viewer.employee_id
+        # 每次请求一份 env：session_id 要进工具（建单号要用它做幂等键）
+        env = replace(self.env, session_id=session_id)
+
+        # ① 读会话：一次拿全，出 with 之后不再持有事务
+        with dao_scope() as dao:
+            row = dao.ensure_session(session_id, uid, viewer.role)
+            # 先读历史再写本次消息：否则本次问题会在窗口里出现两次
+            # （一次来自历史轮次，一次来自尾部的"[用户这句话]"），模型会当成两个问题。
+            turns = dao.recent_messages(session_id, 6)
+            dao.append_message(session_id, "user", query)
+            pending = PendingAction.from_dict(row.pending_action)
+            summary = row.summary or ""
+            turn_count = int(row.turn_count or 0)
+            tickets = [{"ticket_no": t.ticket_no, "status": t.status, "title": t.title or ""}
+                       for t in dao.list_open_tickets(uid)]
+
+        state = CSState(session_id=session_id, viewer=viewer, query=query)
+        state.summary = summary
+        state.pending_action = pending
+        state.normalized = normalize(query)
+        state.entities = extract_entities(state.normalized)
+        state.trace_id = uuid.uuid4().hex[:12]
+        state.stage = Stage.INTAKE
+
+        # ② 用户取消：清掉待确认动作，不做任何写操作
+        if pending is not None and is_cancel(state.normalized):
+            return self._persist_simple(
+                session_id, state, turn_count,
+                answer="好的，这次不建单。如果后面还需要，直接说一声。",
+                stage=Stage.ANSWERED, clear_pending=True, intent="",
+            )
+
+        user_confirmed = pending is not None and is_confirm(state.normalized)
+
+        # ②' 已确认建单：由代码直接执行。
+        # 确认这一步本身已经是明确动作，不需要让模型再决策一次；
+        # 走代码路径的好处是确定、可测、且不会因为模型措辞不同而漏建。
+        if (user_confirmed and pending is not None
+                and pending.kind == PendingActionKind.CONFIRM_CREATE_TICKET.value):
+            return self._execute_ticket(session_id, state, turn_count, pending, env)
+
+        # ③ 路由
+        route_res = route(state.normalized, viewer, env, state.entities,
+                          model=self.model, pending=pending)
+        state.intent = route_res.domain
+        state.stage = Stage.ROUTED
+
+        # ④ 需要澄清（多张在途单）：写 pending_action，直接问，不调模型
+        if route_res.clarify:
+            pa = PendingAction(
+                kind=PendingActionKind.CLARIFY_CASE.value,
+                payload={"candidates": route_res.clarify.get("candidates") or [],
+                         "question": route_res.clarify.get("question", "")},
+                asked_at=now_iso(),
+            )
+            return self._persist_simple(
+                session_id, state, turn_count,
+                answer=route_res.clarify.get("question", "你说的是哪一张单？"),
+                stage=Stage.CLARIFY, pending=pa, intent=route_res.domain,
+            )
+
+        if route_res.case_no:
+            nos = state.entities.setdefault("case_no", [])
+            if route_res.case_no not in nos:
+                nos.append(route_res.case_no)
+
+        # ④' 进 service 域但还没确认：先由代码追问，不调模型。
+        # 建单是承诺，必须拿到明确确认；让模型去问，问不问、问全不全全看它心情。
+        if route_res.domain == "service" and not user_confirmed:
+            cat = infer_category(state.normalized)
+            case_no = (state.entities.get("case_no") or [""])[0]
+            pa = PendingAction(
+                kind=PendingActionKind.CONFIRM_CREATE_TICKET.value,
+                payload={"category": cat, "case_no": case_no,
+                         "title": f"{cat}：{(state.query or '')[:28]}",
+                         "detail": (state.query or "")[:300]},
+                asked_at=now_iso(),
+            )
+            rel = f"，关联单号 {case_no}" if case_no else ""
+            ans = (f"我可以帮你建一张工单（类别 {cat}{rel}）。"
+                   f"坐席接手时会看到这张单的当前状态、卡住的原因和你说过的话，不用你再重复一遍。"
+                   f"要现在建吗？回复『确认』就行。")
+            return self._persist_simple(session_id, state, turn_count, answer=ans,
+                                        stage=Stage.CLARIFY, pending=pa, intent="service")
+
+        # ⑤ 域循环
+        spec = get_domain(route_res.domain)
+        self.ctx.set_turns(turns)
+        if tickets:
+            # 跨会话记忆：把未关闭工单交给 provider，不占轮次
+            for p in self.ctx.providers:
+                if hasattr(p, "open_tickets"):
+                    p.open_tickets = tickets
+                    break
+
+        sink = TraceSink()
+        deps = LoopDeps(model=self.model, registry=registry, ctx=self.ctx,
+                        sink=sink, env=env, user_confirmed=user_confirmed)
+        outcome = run_domain_loop(spec, state, deps)
+
+        # 调试用：CS_DEBUG=1 时打印模型实际看到的窗口（含证据段是否装配上）
+        if os.getenv("CS_DEBUG") == "1":
+            for m in self.ctx.build(spec, state, outcome.evidence):
+                print(f"[cs:{m['role']}] {m['content'][:200]}")
+
+        # ⑥ 收口（0 次模型）
+        result = synthesize(state, outcome, spec)
+
+        # ⑦ 落库
+        ticket_no = ""
+        for e in outcome.evidence:
+            tn = (e.get("data") or {}).get("ticket_no")
+            if tn:
+                ticket_no = tn
+
+        stage = Stage.ANSWERED
+        if ticket_no:
+            stage = Stage.ESCALATED
+        elif outcome.status == "FAILED":
+            stage = Stage.DEGRADED
+
+        new_summary = summary
+        if turn_count and (turn_count + 1) % 6 == 0:
+            anchors = extract_anchors("\n".join(m.get("content", "") for m in turns))
+            new_summary = self.ctx.summarize(turns, summary, anchors)
+
+        with dao_scope() as dao:
+            dao.append_message(session_id, "assistant", result["answer"], result["clauses"])
+            dao.update_session(
+                session_id, stage=stage.value, turn_count=turn_count + 1,
+                last_degrade=outcome.degrade or "",
+                pending_action=None,
+                summary=new_summary,
+            )
+            # 轨迹落库：这张表就是 ReplayModel 的数据源
+            for e in outcome.evidence:
+                name = e.get("tool") or ""
+                if not name or name == "_stop" or not e.get("round"):
+                    continue
+                dao.append_trace(
+                    session_id=session_id, domain=spec.name, round_no=int(e["round"]),
+                    tool_name=name, args=e.get("args") or {},
+                    ok=bool(e.get("ok")), reason=str(e.get("reason") or ""), ms=0,
+                    result={"summary": e.get("summary"), "data": e.get("data")},
+                )
+            # 答不上来 → 记缺口，供 Curator 取材
+            if not any(e.get("ok") for e in outcome.evidence):
+                dao.append_gap(session_id, spec.name, query,
+                               reason=outcome.degrade or "NO_EVIDENCE")
+
+        out = state.to_public()
+        out.update({
+            "answer": result["answer"],
+            "clauses": result["clauses"],
+            "suggestions": result["suggestions"],
+            "ticket_no": ticket_no,
+            "stage": stage.value,
+            "intent": route_res.domain,
+            "degrade": outcome.degrade,
+            "guard_hits": result["guard_hits"],
+            "trace_events": sink.summary(),
+        })
+        return out
+
+    # ------------------------------------------------------------------
+    def _execute_ticket(self, session_id: str, state: CSState, turn_count: int,
+                        pending: PendingAction, env) -> dict:
+        """执行已确认的建单。确认过就不再过闸门，但仍要过禁语与身份检查。"""
+        p = pending.payload or {}
+        args = {
+            "category": p.get("category") or "OTHER",
+            "title": (p.get("title") or "人工协助")[:40],
+            "detail": (p.get("detail") or state.query or "")[:500],
+            "case_no": p.get("case_no") or "",
+        }
+        res = registry.call("create_ticket", args, state.viewer, env)
+        ticket_no = (res.data or {}).get("ticket_no", "") if res.ok else ""
+
+        if res.ok:
+            answer = (f"已建单：{ticket_no}（类别 {args['category']}）。"
+                      f"接下来由坐席跟进，你可以在『我的工单』里看到进展。")
+            stage = Stage.ESCALATED
+        else:
+            answer = ("这次没能建单（" + (res.reason or "系统繁忙") + "）。"
+                      "你可以稍后再试，或者直接联系财务值班同事。")
+            stage = Stage.DEGRADED
+
+        answer, hits = finalize_text(answer, [{"ok": res.ok, "data": res.data,
+                                               "summary": res.summary}], state)
+        with dao_scope() as dao:
+            dao.append_message(session_id, "assistant", answer)
+            dao.update_session(session_id, stage=stage.value, turn_count=turn_count + 1,
+                               pending_action=None)
+            if ticket_no:
+                dao.append_trace(session_id, "service", 1, "create_ticket",
+                                 args, True, "", 0, {"ticket_no": ticket_no})
+        return {
+            "session_id": session_id, "answer": answer, "stage": stage.value,
+            "intent": "service", "clauses": [], "ticket_no": ticket_no,
+            "suggestions": ([{"label": "查看我的工单", "url": "/cs/tickets"}] if ticket_no else []),
+            "degrade": "" if res.ok else res.reason,
+            "guard_hits": hits, "trace_id": state.trace_id,
+        }
+
+    # ------------------------------------------------------------------
+    def _persist_simple(self, session_id: str, state: CSState, turn_count: int, *,
+                        answer: str, stage: Stage, pending: PendingAction | None = None,
+                        clear_pending: bool = False, intent: str = "") -> dict:
+        with dao_scope() as dao:
+            dao.append_message(session_id, "assistant", answer)
+            dao.update_session(
+                session_id, stage=stage.value, turn_count=turn_count + 1,
+                pending_action=None if clear_pending else (pending.to_dict() if pending else None),
+            )
+        return {
+            "session_id": session_id, "answer": answer, "stage": stage.value,
+            "intent": intent, "clauses": [], "suggestions": [], "ticket_no": "",
+            "degrade": "", "trace_id": state.trace_id,
+        }
+
+    # ------------------------------------------------------------------
+    def health(self, viewer) -> dict:
+        """给前端/运维看的状态。不返回任何业务数据。"""
+        from app.cs.store.base import CS_DATABASE_URL
+        from app.cs.store.lock import lock_stats
+
+        return {
+            "status": "ok",
+            "cs_db": CS_DATABASE_URL,
+            "tools": len(registry.all_specs()),
+            "domains": ["policy", "progress", "service"],
+            "model": type(self.model).__name__,
+            "rag": bool(self.rag),
+            "viewer": {
+                "user_id": viewer.user_id,
+                "role": viewer.role,
+                "employee_id": viewer.employee_id,
+                "full_access": viewer.is_full_access,
+            },
+            "locks": lock_stats(),
+        }
