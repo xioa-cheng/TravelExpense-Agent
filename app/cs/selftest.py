@@ -174,21 +174,38 @@ def run_stub_suite(session: str = "selftest_stub") -> None:
 
 
 def run_replay(session: str) -> None:
-    """对任意一次真实会话做回放：决策链必须一致。"""
+    """对任意一次真实会话做回放：答案必须与存档逐字相同。
+
+    早期版本用固定问句"回放"去重跑，路由一定漂到别的域，比对必然不同，
+    于是它只打印字数、不敢断言——那种"看起来在验证"的命令比没有更糟。
+    现在原话取自该会话最后一条 user 消息，身份取自会话行，比的是真东西。
+    """
     from app.rag.rag_service import RagService
+    import time
 
     init_cs_db()
     with dao_scope() as dao:
         traces = [{"round_no": t.round_no, "tool_name": t.tool_name, "args": t.args}
                   for t in dao.list_traces(session)]
         msgs = dao.recent_messages(session, 20)
+        sess = dao.get_session(session)
+        # 必须在 with 内取出：出块后 ORM 对象已 detached，再读属性会抛
+        # DetachedInstanceError（第一版就是这么挂的）。
+        emp = (sess.employee_id if sess else "") or ""
+        role = (sess.role if sess else "") or "员工"
     if not traces:
         print(f"会话 {session} 没有工具轨迹，无法回放")
         return
+
     last_answer = next((m["content"] for m in reversed(msgs) if m["role"] == "assistant"), "")
-    print(f"轨迹 {len(traces)} 条，最终答案 {len(last_answer)} 字")
+    last_user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+    print(f"轨迹 {len(traces)} 条 | 用户原话 {last_user[:30]!r} | 存档答案 {len(last_answer)} 字")
+
     svc = CsService(model=ReplayModel(traces, last_answer), rag=RagService())
-    print(f"回放得到 {len(svc.handle(session + '_rp', '回放', _viewer()) .get('answer', ''))} 字")
+    got = svc.handle(f"{session}_rp{int(time.time())}", last_user, _viewer(emp, role))
+    ans = got.get("answer", "")
+    check("回放答案与存档逐字一致", ans == last_answer,
+          "一致" if ans == last_answer else f"差异: {ans[:50]!r} vs {last_answer[:50]!r}")
 
 
 def main() -> int:

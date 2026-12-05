@@ -78,8 +78,26 @@ _INDEX_DDL = (
 )
 
 
+def _ensure_columns() -> None:
+    """给已存在的表补新增列（SQLite 的简易迁移）。
+
+    `create_all` 只建缺失的**表**，已有表上的新列它一个字都不动——所以往
+    `ChatSessionRow` 加字段后，老 `cs.db` 会静默缺列，一查就 OperationalError。
+    客服库理论上可以随时删，但删库不该是"升级代码"的前置条件。
+    """
+    want = {"cs_chat_session": {"employee_id": "VARCHAR DEFAULT ''"}}
+    with cs_engine.begin() as conn:
+        for table, cols in want.items():
+            got = {r[1] for r in conn.execute(text(f"PRAGMA table_info({table})"))}
+            if not got:                       # 表还没建，create_all 已经处理
+                continue
+            for name, ddl in cols.items():
+                if name not in got:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+
 def init_cs_db() -> None:
-    """建表 + 补索引。幂等，可重复调用。"""
+    """建表 + 补索引 + 补列。幂等，可重复调用。"""
     from app.cs.store import tables  # noqa: F401  注册元数据
 
     CSBase.metadata.create_all(bind=cs_engine)
@@ -87,6 +105,7 @@ def init_cs_db() -> None:
         with cs_engine.begin() as conn:
             for ddl in _INDEX_DDL:
                 conn.execute(text(ddl))
+        _ensure_columns()
 
 
 def reset_cs_db() -> None:
