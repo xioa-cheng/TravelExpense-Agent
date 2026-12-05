@@ -34,11 +34,20 @@ class CsDao:
     def get_session(self, session_id: str) -> ChatSessionRow | None:
         return self.s.get(ChatSessionRow, session_id)
 
-    def ensure_session(self, session_id: str, user_id: str, role: str) -> ChatSessionRow:
+    def ensure_session(self, session_id: str, user_id: str, role: str,
+                       employee_id: str = "") -> ChatSessionRow:
         row = self.get_session(session_id)
         if row is None:
-            row = ChatSessionRow(session_id=session_id, user_id=user_id, role=role)
+            row = ChatSessionRow(session_id=session_id, user_id=user_id,
+                                 role=role, employee_id=employee_id)
             self.s.add(row)
+            self.s.flush()
+            return row
+        # 身份可能变（换人用同一个 session_id / 角色被调岗），以当轮为准。
+        # 回放要靠这里的 employee_id 还原数据范围，不能只在建行时写一次。
+        if (employee_id and row.employee_id != employee_id) or row.role != role:
+            row.employee_id = employee_id or row.employee_id
+            row.role = role
             self.s.flush()
         return row
 

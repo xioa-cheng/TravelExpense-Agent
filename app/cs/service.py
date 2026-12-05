@@ -96,7 +96,7 @@ class CsService:
 
         # ① 读会话：一次拿全，出 with 之后不再持有事务
         with dao_scope() as dao:
-            row = dao.ensure_session(session_id, uid, viewer.role)
+            row = dao.ensure_session(session_id, uid, viewer.role, viewer.employee_id)
             # 先读历史再写本次消息：否则本次问题会在窗口里出现两次
             # （一次来自历史轮次，一次来自尾部的"[用户这句话]"），模型会当成两个问题。
             turns = dao.recent_messages(session_id, 6)

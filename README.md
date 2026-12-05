@@ -155,9 +155,11 @@ TraceSink      model / tool / gate / cache_hit / degrade / finish，落 chat_too
 ```bash
 export CS_MODEL=stub          # 不连模型也能跑通全链路，不需要 API key
 python -m app.cs.selftest --model stub           # 21 项验收
-python -m app.cs.selftest --model replay --session <sid>   # 同一条 trace 重放
+python -m app.cs.selftest --model replay --session <sid>   # 同一条 trace 逐字重放并断言
 uvicorn app.main:app --port 8024
 ```
+
+回放靠 `cs_chat_session.employee_id` 还原数据范围（否则重放别人的单一律 `NOT_FOUND`，比对必然不同），所以身份也落在会话行上。往已有表加列走 `store/base.py::_ensure_columns()` 的 `ALTER TABLE` 简易迁移——「删掉 cs.db 就能升级」不是可以依赖的前提。
 
 HTTP 侧身份走请求头，值必须是 ASCII（中文角色用别名）：
 

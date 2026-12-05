@@ -34,6 +34,9 @@ class ChatSessionRow(CSBase):
 
     session_id: Mapped[str] = mapped_column(String, primary_key=True)
     user_id: Mapped[str] = mapped_column(String, default="")
+    # 存 employee_id 是为了回放：脱离它就拿不到正确的数据范围，
+    # 重放别人的单会一律 NOT_FOUND，答案自然对不上（W6 的逐字回放判据就废了）。
+    employee_id: Mapped[str] = mapped_column(String, default="")
     role: Mapped[str] = mapped_column(String, default="员工")
     stage: Mapped[str] = mapped_column(String, default="INTAKE")
     # 等用户确认的那一步。替代 LangGraph interrupt —— 客服的卡点永远只有"等一句确认"。
