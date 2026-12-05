@@ -127,23 +127,42 @@ class CsService:
             release_lock(session_id, owner)
 
     # ------------------------------------------------------------------
-    def _run(self, session_id: str, query: str, viewer) -> dict:
-        uid = viewer.user_id or viewer.employee_id
-        # 每次请求一份 env：session_id 要进工具（建单号要用它做幂等键）
-        env = replace(self.env, session_id=session_id)
+    def _load(self, session_id: str, viewer, query: str, *, persist: bool = True) -> dict:
+        """一次把本轮需要的会话状态全读出来，出 with 后不再持有事务。
 
-        # ① 读会话：一次拿全，出 with 之后不再持有事务
+        `persist=False` 供 preview_context 用：预览窗口不能把"看一眼"
+        变成往会话里插一条用户消息。
+        """
+        uid = viewer.user_id or viewer.employee_id
         with dao_scope() as dao:
             row = dao.ensure_session(session_id, uid, viewer.role, viewer.employee_id)
             # 先读历史再写本次消息：否则本次问题会在窗口里出现两次
             # （一次来自历史轮次，一次来自尾部的"[用户这句话]"），模型会当成两个问题。
             turns = dao.recent_messages(session_id, 6)
-            dao.append_message(session_id, "user", query)
+            if persist:
+                dao.append_message(session_id, "user", query)
             pending = PendingAction.from_dict(row.pending_action)
-            summary = row.summary or ""
-            turn_count = int(row.turn_count or 0)
-            tickets = [{"ticket_no": t.ticket_no, "status": t.status, "title": t.title or ""}
-                       for t in dao.list_open_tickets(uid)]
+            return {
+                "uid": uid,
+                "turns": turns,
+                "pending": pending,
+                "summary": row.summary or "",
+                "turn_count": int(row.turn_count or 0),
+                "tickets": [{"ticket_no": t.ticket_no, "status": t.status,
+                             "title": t.title or ""} for t in dao.list_open_tickets(uid)],
+                "memories": dao.list_memory(uid),
+            }
+
+    # ------------------------------------------------------------------
+    def _run(self, session_id: str, query: str, viewer) -> dict:
+        uid = viewer.user_id or viewer.employee_id
+        # 每次请求一份 env：session_id 要进工具（建单号要用它做幂等键）
+        env = replace(self.env, session_id=session_id)
+
+        loaded = self._load(session_id, viewer, query)
+        turns, pending = loaded["turns"], loaded["pending"]
+        summary, turn_count = loaded["summary"], loaded["turn_count"]
+        tickets, memories = loaded["tickets"], loaded["memories"]
 
         state = CSState(session_id=session_id, viewer=viewer, query=query)
         state.summary = summary
@@ -276,10 +295,13 @@ class CsService:
         ctx.set_turns(turns)
         # 必须无条件写（包括空列表）：有 `if tickets:` 判断的话，本轮没有工单时
         # 上一轮的工单会原样留在 provider 里继续被装配。
+        # 遍历全部 provider（不能 break）：工单、记忆分属两个 provider，
+        # 谁先谁后取决于 DEFAULT_PROVIDERS 的顺序，写死第一个命中就走会漏掉后面的。
         for p in ctx.providers:
             if hasattr(p, "open_tickets"):
                 p.open_tickets = tickets
-                break
+            if hasattr(p, "entries"):
+                p.entries = memories
 
         sink = TraceSink()
         deps = LoopDeps(model=self.model, registry=registry, ctx=ctx,
@@ -336,6 +358,9 @@ class CsService:
                 dao.append_gap(session_id, spec.name, query,
                                reason=outcome.degrade or "NO_EVIDENCE")
 
+        # ⑧ 长期记忆：答完之后才写，且必须过三道硬拒
+        self._remember(uid, state, outcome)
+
         out = state.to_public()
         out.update({
             "answer": result["answer"],
@@ -349,6 +374,76 @@ class CsService:
             "trace_events": sink.summary(),
         })
         return out
+
+    # ------------------------------------------------------------------
+    def _remember(self, uid: str, state: CSState, outcome) -> None:
+        """把"查到的结论"沉淀成情景记忆。写不写由规则定，不由模型定。
+
+        三道硬拒（任一命中就不写）：
+          1. 没证据 —— evidence_ref 为空。记忆一旦没有溯源，下一轮就会被当成
+             事实复述，错误因此被固化，比不记更糟；
+          2. 含禁语 —— "三天内到账"这种话写进记忆，等于把它变成公司口径；
+          3. 不归属本人 —— 单号必须来自本轮本人可查的结果，别人的单不写。
+
+        刻意不记：寒暄、用户的情绪、以及"没查到"（那是 kb_gap 的活，两条路不混）。
+        """
+        from app.cs.harness.guard import assert_forbidden
+
+        src = None
+        for e in outcome.evidence:
+            name = str(e.get("tool") or "")
+            if name in ("_hint", "") or not e.get("ok"):
+                continue
+            if e.get("summary"):
+                src = e
+                break
+        if src is None:                                   # 硬拒 1：没证据
+            return
+
+        data = src.get("data") or {}
+        case_no = str(data.get("case_no") or "")
+        if not case_no:
+            nos = (state.entities or {}).get("case_no") or []
+            case_no = str(nos[0]) if nos else ""
+        if not case_no:                                   # 硬拒 3：不属于任何本人单据
+            return
+
+        content = f"{now_iso()[:10]} 查过 {case_no}：{src.get('summary') or ''}"
+        if len(content) < 20:                             # 太短的结论没有复用价值
+            return
+        if assert_forbidden(content):                     # 硬拒 2：禁语
+            return
+
+        try:
+            with dao_scope() as dao:
+                dao.upsert_memory(uid, "episodic", case_no, content[:300],
+                                  evidence_ref=f"{src.get('tool')}#{src.get('round')}")
+        except Exception:
+            pass                                          # 记忆写失败不影响本次回答
+
+    # ------------------------------------------------------------------
+    def preview_context(self, session_id: str, query: str, viewer) -> list[dict]:
+        """只装配窗口、不调模型也不落库：看清"模型到底看到了什么"。
+
+            模型答错时，第一个要回答的问题永远是"它当时看到了什么"。
+            靠猜窗口内容调提示词，等于闭着眼睛改代码。
+        """
+        loaded = self._load(session_id, viewer, query, persist=False)
+        state = CSState(session_id=session_id, viewer=viewer, query=query)
+        state.summary = loaded["summary"]
+        state.pending_action = loaded["pending"]
+        state.normalized = normalize(query)
+        state.entities = extract_entities(state.normalized)
+
+        ctx = self.ctx.fork()
+        ctx.set_turns(loaded["turns"])
+        for p in ctx.providers:
+            if hasattr(p, "open_tickets"):
+                p.open_tickets = loaded["tickets"]
+            if hasattr(p, "entries"):
+                p.entries = loaded["memories"]
+        # 空证据也要能看结构：用空列表走一遍装配，能确认哪些段挂了、预算够不够
+        return ctx.build(get_domain("progress"), state, [])
 
     # ------------------------------------------------------------------
     def _execute_ticket(self, session_id: str, state: CSState, turn_count: int,

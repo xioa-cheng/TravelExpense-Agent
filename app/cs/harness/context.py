@@ -29,6 +29,7 @@ TOTAL_BUDGET = 3200
 SECTION_BUDGET = {
     "rules": 600,      # 域规则 + 角色 + 禁语提醒：永不裁
     "tickets": 300,    # 未关闭工单
+    "memory": 280,     # 长期记忆（episodic + procedural）
     "summary": 400,    # 滚动摘要
     "turns": 1200,     # 最近 3 轮原文
     "evidence": 600,   # 本轮工具信封
@@ -89,11 +90,56 @@ class TicketHistoryProvider:
 
 
 @dataclass
+class MemoryProvider:
+    """长期记忆。只放两类，第三类（语义）不在这里。
+
+    - episodic   按单号直查：同一张单上次查到什么，直接带出来，不用重查一遍；
+    - procedural 条件匹配：某个部门/节点/卡点的通行处理办法。
+    语义记忆不在这张表里 —— 它就是 RagService + knowledge/index，再建一套
+    向量库等于把同一份制度存两遍，两边还会不一致。
+
+    记忆必须"能被证伪"：每条都带 evidence_ref（哪次工具调用得出的），
+    没有证据的结论不许进记忆，否则它会在每一轮被当成事实复述。
+    """
+
+    name: str = "memory"
+    priority: int = 2
+    budget: int = SECTION_BUDGET["memory"]
+    entries: list[dict] | None = None
+
+    def load(self, spec: DomainSpec, state: Any, evidence: list[dict]) -> str:
+        rows = self.entries or []
+        if not rows:
+            return ""
+        # 本轮提到具体单号时只带该单的记忆：把别的单的旧结论也塞进来，
+        # 模型很容易把 A 单的进度安到 B 单头上（答案看着合理，事实全错）。
+        nos = [str(n).upper() for n in ((getattr(state, "entities", {}) or {}).get("case_no") or [])]
+        picked: list[dict] = []
+        for r in rows:
+            subj = str(r.get("subject") or "").upper()
+            if r.get("kind") == "episodic":
+                if nos and subj and subj not in nos:
+                    continue
+                picked.append(r)
+            else:
+                picked.append(r)
+            if len(picked) >= 4:
+                break
+        if not picked:
+            return ""
+        lines = []
+        for r in picked:
+            mark = "上次查过" if r.get("kind") == "episodic" else "经验"
+            lines.append(f"- [{mark}] {r.get('content', '')[:110]}")
+        return "[我还记得的事]\n" + "\n".join(lines)
+
+
+@dataclass
 class SummaryProvider:
     """滚动摘要。刻意放在原文之前：先给结论，再给细节。"""
 
     name: str = "summary"
-    priority: int = 2
+    priority: int = 3
     budget: int = SECTION_BUDGET["summary"]
 
     def load(self, spec: DomainSpec, state: Any, evidence: list[dict]) -> str:
@@ -106,7 +152,7 @@ class RecentTurnProvider:
     """最近 3 轮原文。从最旧丢，永不丢当前轮。"""
 
     name: str = "turns"
-    priority: int = 3
+    priority: int = 4
     budget: int = SECTION_BUDGET["turns"]
     turns: list[dict] | None = None
 
@@ -119,7 +165,7 @@ class EvidenceProvider:
     """本轮工具信封。放最后 = 离模型输出最近，注意力最集中。"""
 
     name: str = "evidence"
-    priority: int = 4
+    priority: int = 5
     budget: int = SECTION_BUDGET["evidence"]
 
     def load(self, spec: DomainSpec, state: Any, evidence: list[dict]) -> str:
@@ -147,7 +193,7 @@ class EvidenceProvider:
 
 
 DEFAULT_PROVIDERS: tuple[Provider, ...] = (
-    RulesProvider(), TicketHistoryProvider(), SummaryProvider(),
+    RulesProvider(), TicketHistoryProvider(), MemoryProvider(), SummaryProvider(),
     RecentTurnProvider(), EvidenceProvider(),
 )
 
