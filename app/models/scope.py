@@ -1,0 +1,71 @@
+# -*- coding: utf-8 -*-
+"""对话侧的身份与数据范围。
+
+放到 models 层，因为 DAO 也要用它——DAO 不能 import chat 模块。
+
+一条硬规则：`scope` 没有"默认值即全库"这回事。
+查不到范围时返回空结果，而不是放开。全员可用同一套工具之后，
+这里是唯一一道门，必须往紧的方向失败。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from app.models.case import CaseRecord
+
+FULL_ACCESS_ROLES = ("财务审核员", "内审", "出纳")
+PROJECT_SCOPED_ROLES = ("项目负责人", "部门负责人")
+
+
+@dataclass(frozen=True)
+class Viewer:
+    """服务端从 token 解出来的身份。绝不接受前端传 user_id。"""
+
+    user_id: str
+    role: str
+    employee_id: str = ""
+    projects: tuple[str, ...] = ()
+    display_name: str = ""
+
+    @property
+    def is_full_access(self) -> bool:
+        return self.role in FULL_ACCESS_ROLES
+
+
+@dataclass(frozen=True)
+class CaseScope:
+    all_access: bool = False
+    employee_id: str | None = None
+    projects: tuple[str, ...] = ()
+
+    def allows(self, case: CaseRecord | None) -> bool:
+        """内存侧的第二道校验：DAO 过滤之后的兜底，防 SQL 条件写漏。"""
+        if case is None:
+            return False
+        if self.all_access:
+            return True
+        if self.employee_id and case.employee_id == self.employee_id:
+            return True
+        if self.projects:
+            if case.tentative_project in self.projects:
+                return True
+            allocation = case.project_allocation or {}
+            if isinstance(allocation, dict) and set(allocation) & set(self.projects):
+                return True
+        return False
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.all_access and not self.employee_id and not self.projects
+
+
+def scope_for(viewer: Viewer) -> CaseScope:
+    """角色 → 数据范围。未知角色一律返回空范围（查不到任何单）。"""
+    if viewer.role in FULL_ACCESS_ROLES:
+        return CaseScope(all_access=True)
+    if viewer.role == "员工":
+        return CaseScope(employee_id=viewer.employee_id) if viewer.employee_id else CaseScope()
+    if viewer.role in PROJECT_SCOPED_ROLES:
+        return CaseScope(projects=viewer.projects) if viewer.projects else CaseScope()
+    return CaseScope()

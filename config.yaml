@@ -1,0 +1,52 @@
+# 差旅报销项目统一运行配置（单一真相源）
+#
+# 优先级：环境变量 > 本文件。密钥不写这里，只走环境变量：
+#   LLM_API_KEY / DEEPSEEK_API_KEY、LANGSMITH_API_KEY、DATABASE_URL、CHECKPOINT_DB
+#
+# ⚠️ index 段任何改动（dim / model_id / max_chars / dict_path / 目录）
+#    都必须全量重建索引，否则线上会用新参数读旧索引：
+#    python scripts/indexer/build_index.py --rebuild
+
+llm:
+  model: deepseek-chat                  # 换模型只改这一行，或设 LLM_MODEL
+  base_url: https://api.deepseek.com    # OpenAI 兼容端点，或设 LLM_BASE_URL
+  temperature: 0.0
+  timeout: 60.0                         # 单次请求超时（秒）
+  max_retries: 3                        # 网络抖动重试次数
+  retry_backoff: 0.5                    # 退避基数（秒），指数增长
+  max_rounds: 4                         # N3 手写 ReAct 轮数上限（规格 3—4）
+  explain_rule_chars: 160               # explain_rule 结果回给模型的压缩上限（完整版仍落审计）
+
+rag:
+  doc_types: [rule, process, case]      # 默认检索的文档类型
+  top_k: 10                             # 向量路 / BM25 路各自召回条数
+  final_k: 5                            # rerank 后返回条数
+  rrf_k: 60                             # RRF 融合常数
+  expand_rounds: 2                      # 查询扩展最多轮数
+  type_weight:                          # rerank 文档类型权重
+    rule: 1.0
+    process: 0.85
+    case: 0.7
+  unknown_type_weight: 0.5              # 不在表内的 doc_type 兜底权重
+  synonyms:                             # 查询扩展同义词（不调模型）
+    "超标": ["超出标准", "超支"]
+    "超出标准": ["超标", "超支"]
+    "超支": ["超标", "超出标准"]
+    "例外": ["特殊审批", "特批"]
+    "特殊审批": ["例外", "特批"]
+    "核减": ["超标", "按标准报销"]
+    "项目承担不清": ["承担未确认", "项目归属"]
+    "未决事项": ["缺口", "待确认"]
+    "付款批次": ["截单", "排下一批"]
+
+index:                                  # ⚠️ 改这一段必须 --rebuild
+  index_dir: knowledge/index
+  raw_dir: knowledge/raw
+  chunks_dir: knowledge/chunks
+  dict_path: knowledge/dict/reimburse_terms.txt
+  dim: 128                              # hash embedding 维度
+  model_id: hash-bucket-v1              # 变更会触发启动校验失败并要求重建
+
+eval:
+  trials: 2                             # 每个 task 重复次数
+  recall_k: 5                           # Recall@k 的 k

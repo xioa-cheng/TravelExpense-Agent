@@ -1,0 +1,20 @@
+{"query": "财务初检唐映秋做什么", "relevant_chunk_ids": ["process:岗位与决定边界:财务审核员 唐映秋", "process:七环节流程与留痕:环节3"], "reference_answer": "决定缺件退回、超标核减或例外、承担不清转确认。", "type": "process", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "出纳叶书付款要什么回执", "relevant_chunk_ids": ["process:岗位与决定边界:出纳 叶书", "process:四个不能互相替代的确认:确认4"], "reference_answer": "核对批准与收款信息、编制清单、按批次发送并取得回执。", "type": "process", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "C001正常短途报销流程", "relevant_chunk_ids": ["case:C001-正常短途:案例概况", "case:十笔分支地图:正常路径"], "reference_answer": "材料齐备无超标，初检一次通过，走完四个确认。", "type": "case", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "C003联合项目边界", "relevant_chunk_ids": ["case:C003-边界:案例概况", "rule:未决事项处理规则:第3条"], "reference_answer": "联合项目承担未确认，可核对金额但不得生成可审批版本。", "type": "case", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "C007批次错位案例", "relevant_chunk_ids": ["case:C007-批次错位:批次判断", "rule:付款批次规则:第1条"], "reference_answer": "16:00批准错过13:00截单，顺延下一批。", "type": "case", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "C010高金额追加批准", "relevant_chunk_ids": ["case:C010-高金额正常:追加批准路径", "rule:例外审批与权限规定:C005-3"], "reference_answer": "超5000元须顾明岚追加批准后才能付款。", "type": "case", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "C009批准后更正后果", "relevant_chunk_ids": ["case:C009-批准后更正:更正后果", "rule:付款批次规则:第3条"], "reference_answer": "金额更正后旧批准失效、付款暂停、须重新审批。", "type": "case", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "例外审批留痕要求", "relevant_chunk_ids": ["rule:例外审批与权限规定:C005-4"], "reference_answer": "批准须对应具体版本和金额，金额更正后自动失效。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "例外申请写明哪些内容", "relevant_chunk_ids": ["rule:例外审批与权限规定:C005-1"], "reference_answer": "写明超出标准的金额、原因和对应票据。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "未决事项处理人缺口怎么写", "relevant_chunk_ids": ["rule:未决事项处理规则:第2条", "case:C003-边界:未决事项"], "reference_answer": "逐项写明处理人和缺口内容，附制度依据。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "重复票据核实前计入金额吗", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第6条", "process:状态语义说明:已核与仍缺"], "reference_answer": "转未决挂起，核实前不计入可报销金额。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "项目确认由同一人还要留痕吗", "relevant_chunk_ids": ["rule:预算与项目承担规则:第3条", "case:C001-正常短途:两次确认留痕"], "reference_answer": "即使同一人也须分别完成两次确认并分别留痕。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "付款暂停期间批次到达能发送吗", "relevant_chunk_ids": ["rule:付款批次规则:第3条", "process:状态语义说明:付款暂停"], "reference_answer": "付款暂停期间即便批次到达也不得发送。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "预算不足缺口金额怎么标", "relevant_chunk_ids": ["rule:预算与项目承担规则:第1条", "rule:未决事项处理规则:第4条"], "reference_answer": "标明缺口金额和处理人，送批前处理。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "制度未覆盖时怎么回答", "relevant_chunk_ids": ["rule:未决事项处理规则:第2条"], "reference_answer": "标规则未覆盖，不得编造条款号。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "AI预检摘要能替唐映秋做决定吗", "relevant_chunk_ids": ["process:岗位与决定边界:财务审核员 唐映秋", "rule:例外审批与权限规定:C005-2"], "reference_answer": "不能，AI只提供可选路径及后果，决定由唐映秋做。", "type": "process", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "批准和付款候选状态区别", "relevant_chunk_ids": ["process:状态语义说明:批准与付款候选", "rule:付款批次规则:第2条"], "reference_answer": "批准后进入付款候选，未到批次发起时刻继续排队。", "type": "process", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "缺件补齐后还要重新初检吗", "relevant_chunk_ids": ["rule:未决事项处理规则:第5条", "rule:境内差旅报销管理办法:第2条"], "reference_answer": "补齐后重新提交，仍需完成财务初检与项目确认。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "伙食补助跨日重复计发可以吗", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第5条"], "reference_answer": "按实际自然日数计算，不得重复计发。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "RAG解释批次排期会改变判断吗", "relevant_chunk_ids": ["rule:付款批次规则:第4条"], "reference_answer": "不改变，eligible由批准时刻与13:00直接比较得出。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
