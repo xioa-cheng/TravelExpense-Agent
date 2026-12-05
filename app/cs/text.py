@@ -70,6 +70,30 @@ def case_tokens(query: str) -> list[str]:
     return list(dict.fromkeys(keep))
 
 
+# "第2张 / 第二张 / 2 / 第 2 个" —— 澄清多单时的回答形态
+_ORD_RE = re.compile(r"第\s*([0-9]+|[一二两三四五六七八九十])\s*(?:张|个|条|单)?")
+_CN_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+           "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def pick_ordinal(query: str, limit: int) -> int | None:
+    """从"第2张""第二张""2"里取序号（1-based），取不到或越界返回 None。
+
+    `limit` 是候选数量：用户说"第5张"但只有 2 张，不能顺手拿第 2 张糊弄，
+    那是把"没说清"当成"说清了"。
+    """
+    q = normalize(query)
+    m = _ORD_RE.search(q)
+    if m:
+        raw = m.group(1)
+        n = int(raw) if raw.isdigit() else _CN_NUM.get(raw, 0)
+        return n if 1 <= n <= limit else None
+    s = q.strip()
+    if s.isdigit() and 1 <= int(s) <= limit:
+        return int(s)
+    return None
+
+
 CONFIRM_WORDS = ("确认", "确定", "是的", "好的", "可以", "同意", "麻烦", "建单", "帮我建", "开单")
 CANCEL_WORDS = ("取消", "不用了", "算了", "先不", "不要", "别建")
 

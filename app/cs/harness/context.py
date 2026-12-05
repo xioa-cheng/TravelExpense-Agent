@@ -125,11 +125,14 @@ class EvidenceProvider:
     def load(self, spec: DomainSpec, state: Any, evidence: list[dict]) -> str:
         if not evidence:
             return ""
-        lines: list[str] = ["[已查到的事实]"]
+        lines: list[str] = []
+        hints: list[str] = []
         for e in evidence:
-            # _stop 是给模型的收口指令，不是事实。不带列表前缀，
-            # 否则它会被当成一条"证据"混进答案。
-            if e.get("tool") == "_stop":
+            # _hint 是给模型的指令（"必须再查一次""可以收口了"），不是事实。
+            # 混进列表会被当成一条证据，进而被抄进答案。
+            if e.get("tool") == "_hint":
+                if e.get("summary"):
+                    hints.append(str(e["summary"]))
                 continue
             if not e.get("ok") and e.get("reason"):
                 lines.append(f"- ({e.get('tool')}) 未成功：{e.get('reason')}")
@@ -138,9 +141,9 @@ class EvidenceProvider:
             data = e.get("data") or {}
             payload = json.dumps(data, ensure_ascii=False, default=str) if data else ""
             lines.append(f"- ({e.get('tool')}) {summary}" + (f"\n  {payload}" if payload else ""))
-        if any(e.get("tool") == "_stop" for e in evidence):
-            lines.append("提示：证据已足够，请基于以上事实作答，不要再调用工具。")
-        return "\n".join(lines)
+        if not lines:                       # 只有指令、没有事实：别伪造一个空标题
+            return "\n".join(hints)
+        return "\n".join(["[已查到的事实]", *lines, *[f"提示：{h}" for h in hints]])
 
 
 DEFAULT_PROVIDERS: tuple[Provider, ...] = (
@@ -207,6 +210,18 @@ class ContextManager:
     def set_turns(self, turns: list[dict]) -> None:
         """由 service 在装配前注入最近几轮原文。"""
         self._turns = turns
+
+    def fork(self) -> "ContextManager":
+        """每次请求一个独立实例。
+
+        provider 上挂着 `open_tickets`、`_turns` 这类**请求级**状态。全进程共用
+        一个 ContextManager 的后果真踩到了：上一个会话（别的员工）的未关闭工单
+        留在 provider 里，下一次装配又被塞进模型窗口，答案里就出现了别人的工单号。
+        这类串线不报错、不告警，只有人工读答案才看得出来，必须从结构上堵死。
+        """
+        provs = tuple(type(p)() for p in self.providers)
+        return ContextManager(providers=provs, total_budget=self.total_budget,
+                              model=self.model)
 
     # ---------------- 信封：工具结果进模型前先压缩 ----------------
     def envelope(self, res: ToolResult) -> dict:

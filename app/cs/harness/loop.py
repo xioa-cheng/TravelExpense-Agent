@@ -10,6 +10,7 @@
 会继续编，输出比没有更危险：
 
 1. 没有 tool_calls（模型主动收口）→ FINISHED
+   ↳ 但若域的 must_call 一项未查，先打回一次（"必须先调用 X"），不放行
 2. 到轮数上限 → 先给一次纯文本收口，仍不行才 FAILED
 3. 证据已足够（域自己的 enough_evidence）→ 插一条 _stop 提示，逼它收口
 4. 整轮原地打转（本轮调用集合与上轮相同且无新结果）→ REPEAT_LOOP
@@ -100,6 +101,7 @@ def run_domain_loop(spec: DomainSpec, state, deps: LoopDeps) -> LoopOutcome:
     rounds = 0
     prev_fps: tuple[str, ...] = ()
     stuck = False
+    corrected = False        # "必查项没查就想收口"只打回一次，别变成无限纠正
 
     for r in range(1, spec.max_rounds + 1):
         rounds = r
@@ -119,6 +121,17 @@ def run_domain_loop(spec: DomainSpec, state, deps: LoopDeps) -> LoopOutcome:
 
         if not calls:
             if content:
+                # 必查项一个都没查就想收口 → 打回一次。
+                # 这是"凭上下文猜"的唯一入口：模型看到历史里的旧结论，
+                # 就顺着编一段像答案的话；此时还没有任何本轮事实，
+                # 收下它等于把上一轮的结论当成这一轮的事实。
+                missing = _missing_must_call(spec, evidence)
+                if missing and not corrected:
+                    corrected = True
+                    evidence.append({"tool": "_hint", "round": r, "ok": True,
+                                     "summary": f"还不能回答：必须先调用 {'、'.join(missing)} 拿到事实，"
+                                                f"再基于结果回答。"})
+                    continue
                 deps.sink.finish("FINISHED", "no_tool_calls")
                 return LoopOutcome(status="FINISHED", content=content, evidence=evidence,
                                    rounds=r, tool_calls=calls_log)
@@ -191,13 +204,13 @@ def run_domain_loop(spec: DomainSpec, state, deps: LoopDeps) -> LoopOutcome:
         # 证据够 + 必查项齐 → 给模型一轮收口（不直接截断：截断后它会继续查）
         if not nudged and spec.enough_evidence(state, evidence) and not _missing_must_call(spec, evidence):
             nudged = True
-            evidence.append({"tool": "_stop", "round": r, "ok": True,
+            evidence.append({"tool": "_hint", "round": r, "ok": True,
                              "summary": "证据已足够。请基于以上已查到的事实作答，不要再调用工具。"})
             continue
 
         # 证据不足且已到最后一轮：仍给一次收口机会，避免把可答的问题判成失败
         if r == spec.max_rounds and evidence and not _missing_must_call(spec, evidence):
-            evidence.append({"tool": "_stop", "round": r, "ok": True,
+            evidence.append({"tool": "_hint", "round": r, "ok": True,
                              "summary": "已到轮数上限。请基于已查到的事实作答，并说明还缺什么。"})
             nudged = True
 
