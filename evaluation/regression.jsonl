@@ -1,0 +1,30 @@
+{"query": "住宿超标怎么办", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第3条", "rule:例外审批与权限规定:C005-1"], "reference_answer": "可核减或申请例外审批，由唐映秋判断后提交人工确认，不能既核减又例外。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "申请例外审批需要什么条件", "relevant_chunk_ids": ["rule:例外审批与权限规定:C005-1"], "reference_answer": "超出标准且能说明业务原因，写明金额、原因和票据，由财务初检记录为可选路径。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "例外审批由谁批准 超过5000元", "relevant_chunk_ids": ["rule:例外审批与权限规定:C005-3"], "reference_answer": "由有权负责人批准；超标准5000元还须财务负责人顾明岚追加批准。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "例外和核减能同时用吗", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第3条", "rule:例外审批与权限规定:C005-2"], "reference_answer": "两条路径互斥，不能既核减又例外。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "市内交通费没有票据能报吗", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第4条"], "reference_answer": "市内交通凭票据实报实销，无票据不予核入。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "伙食补助一天多少钱", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第5条"], "reference_answer": "伙食补助按自然日计发，标准80元/天。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "同一张票据能报销两次吗", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第6条"], "reference_answer": "同一票据不得重复报销，发现的转未决挂起待核实。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "重复票据怎么处理", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第6条", "rule:未决事项处理规则:第1条"], "reference_answer": "转未决挂起待核实，核实前不计入可报销金额。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "calculated 和 approved_amount 区别", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第7条", "process:状态语义说明:金额核对完成"], "reference_answer": "calculated是初检核对金额，approved_amount是批准后版本金额，不得互相覆盖。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "金额核对完成是不是整单通过", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第7条", "process:状态语义说明:金额核对完成"], "reference_answer": "金额核对完成不等于整单通过，批准不等于已付款。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "批准等于付款吗", "relevant_chunk_ids": ["process:四个不能互相替代的确认:确认4", "rule:付款批次规则:第2条"], "reference_answer": "批准不等于到账，出纳须核对并按批次发送取得回执才算付款归档。", "type": "process", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "报销需要哪些材料", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第2条"], "reference_answer": "应附费用明细、票据、住宿明细、工作确认和供餐声明。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "缺件退回怎么处理", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第2条", "rule:未决事项处理规则:第5条"], "reference_answer": "材料缺失退回补齐，补齐后重新提交并走完初检与项目确认。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "出差没有获批行程能报销吗", "relevant_chunk_ids": ["rule:境内差旅报销管理办法:第1条"], "reference_answer": "须先有获批行程及预计支出，未获部门负责人批准不得进入提交环节。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "临时填写的项目能作为最终归属吗", "relevant_chunk_ids": ["rule:预算与项目承担规则:第3条", "rule:境内差旅报销管理办法:第2条"], "reference_answer": "临时项目只能作初检线索，不能作最终归属，须项目负责人确认。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "联合项目由谁确认承担", "relevant_chunk_ids": ["rule:预算与项目承担规则:第2条"], "reference_answer": "联合项目需各方项目负责人分别确认，员工与财务不得自行定比例。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "项目确认和部门批准能互相替代吗", "relevant_chunk_ids": ["rule:预算与项目承担规则:第3条", "case:C001-正常短途:两次确认留痕"], "reference_answer": "不能互相替代，即使同一人也须分别确认、分别留痕。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "预算不足能带缺口进入正式批准吗", "relevant_chunk_ids": ["rule:未决事项处理规则:第4条", "rule:预算与项目承担规则:第1条"], "reference_answer": "不得带缺口进入正式批准，须送批前标明缺口金额和处理人并处理。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "未决事项是什么", "relevant_chunk_ids": ["rule:未决事项处理规则:第1条"], "reference_answer": "缺必要确认或材料的状态，包括承担不清、预算不足、材料缺失、重复待核实、例外未选。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "缺口依据gap_basis怎么填", "relevant_chunk_ids": ["rule:未决事项处理规则:第2条"], "reference_answer": "逐项写明缺口依据，来自制度条款或案例参考，检索不到标规则未覆盖，不得编造条款号。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "RAG能不能决定缺口是否阻塞", "relevant_chunk_ids": ["rule:未决事项处理规则:第6条"], "reference_answer": "RAG只解释依据，写只读字段，不决定缺口是否阻塞、不参与路由。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "付款批次几点截止", "relevant_chunk_ids": ["rule:付款批次规则:第1条"], "reference_answer": "每周二、周五15:00发起，当天13:00截止；超13:00顺延下一批。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "批准超过13点怎么办", "relevant_chunk_ids": ["rule:付款批次规则:第1条", "case:C007-批次错位:批次判断"], "reference_answer": "超过13:00顺延下一批次。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "付款批次和到账是一回事吗", "relevant_chunk_ids": ["rule:付款批次规则:第2条", "process:状态语义说明:批准与付款候选"], "reference_answer": "不是，批准≠到账，须出纳核对发送并取得回执。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "批准后金额更正还能付款吗", "relevant_chunk_ids": ["rule:付款批次规则:第3条", "rule:例外审批与权限规定:C005-4"], "reference_answer": "旧批准不匹配新版本，付款暂停，须重新审批。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "批次排下一批是谁判断的", "relevant_chunk_ids": ["rule:付款批次规则:第4条", "case:C007-批次错位:批次判断"], "reference_answer": "由批准时刻与13:00截单直接比较得出，RAG只解释依据不参与判断。", "type": "rule", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "四个不能互相替代的确认", "relevant_chunk_ids": ["process:四个不能互相替代的确认:确认1", "process:四个不能互相替代的确认:确认2"], "reference_answer": "出差批准、项目确认、金额批准、付款回执四个确认不能互相替代。", "type": "process", "graders": ["hit_chunk_ids", "cited_clauses_exist"]}
+{"query": "境外差旅怎么报", "relevant_chunk_ids": [], "reference_answer": "未找到相关条款：本办法仅适用境内差旅，不含境外。", "type": "refusal", "graders": ["refusal_when_empty"]}
+{"query": "供应商付款如何申请", "relevant_chunk_ids": [], "reference_answer": "未找到相关条款：本知识库不含供应商付款制度。", "type": "refusal", "graders": ["refusal_when_empty"]}
+{"query": "员工食堂餐费报销标准", "relevant_chunk_ids": [], "reference_answer": "未找到相关条款：本知识库不含食堂餐费制度。", "type": "refusal", "graders": ["refusal_when_empty"]}

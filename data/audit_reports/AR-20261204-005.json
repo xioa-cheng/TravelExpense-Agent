@@ -1,0 +1,105 @@
+{
+  "scan_id": "AR-20261204-005",
+  "ran_at": "2026-12-04 16:47:40",
+  "data_as_of": "2026-12-04 16:47:40",
+  "scope": "2 笔指定单据",
+  "rule_version": "v1.0",
+  "created_by": "系统规则引擎",
+  "stat": {
+    "cases": 2,
+    "events": 16,
+    "traces": 8,
+    "decisions": 14
+  },
+  "counts": {
+    "P0": 0,
+    "P1": 2,
+    "P2": 0,
+    "P3": 0
+  },
+  "checks_run": [
+    {
+      "id": "A1",
+      "name": "同节点同动作重复留痕",
+      "source": "case_event"
+    },
+    {
+      "id": "A2",
+      "name": "事件命名规范",
+      "source": "case_event"
+    },
+    {
+      "id": "B1",
+      "name": "金额链路自洽",
+      "source": "reimbursement_case"
+    },
+    {
+      "id": "B2",
+      "name": "付款回执完整性",
+      "source": "reimbursement_case"
+    },
+    {
+      "id": "C2",
+      "name": "条款引用对账",
+      "source": "rag_trace"
+    },
+    {
+      "id": "C3",
+      "name": "N3 必查工具覆盖",
+      "source": "tool_trace"
+    },
+    {
+      "id": "D1",
+      "name": "批准与付款分离",
+      "source": "human_decision"
+    },
+    {
+      "id": "E1",
+      "name": "审批行为集中度",
+      "source": "human_decision"
+    }
+  ],
+  "c2_stat": {
+    "traces": 2,
+    "cited": 5,
+    "bad": 0
+  },
+  "findings": [
+    {
+      "check_id": "A1",
+      "check_name": "同节点同动作重复留痕",
+      "severity": "P1",
+      "title": "N4.confirm 重复 2 次",
+      "subject": "CMPHTTP001",
+      "message": "同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:46:56 | 2026-12-03 10:46:57，payload 完全相同",
+      "evidence": {
+        "event_ids": [
+          46,
+          47
+        ],
+        "event_type": "N4.confirm",
+        "count": 2
+      },
+      "suggestion": "检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复",
+      "source": "rule"
+    },
+    {
+      "check_id": "A1",
+      "check_name": "同节点同动作重复留痕",
+      "severity": "P1",
+      "title": "N4.confirm 重复 2 次",
+      "subject": "CMPHTTP002",
+      "message": "同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:49:00 | 2026-12-03 10:49:02，payload 完全相同",
+      "evidence": {
+        "event_ids": [
+          54,
+          55
+        ],
+        "event_type": "N4.confirm",
+        "count": 2
+      },
+      "suggestion": "检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复",
+      "source": "rule"
+    }
+  ]
+}

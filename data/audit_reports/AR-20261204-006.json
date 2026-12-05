@@ -1,0 +1,383 @@
+{
+  "scan_id": "AR-20261204-006",
+  "ran_at": "2026-12-04 16:53:12",
+  "data_as_of": "2026-12-04 16:53:12",
+  "scope": "全库",
+  "rule_version": "v1.0",
+  "created_by": "系统规则引擎",
+  "stat": {
+    "cases": 22,
+    "events": 158,
+    "traces": 72,
+    "decisions": 136
+  },
+  "counts": {
+    "P0": 0,
+    "P1": 12,
+    "P2": 1,
+    "P3": 4
+  },
+  "checks_run": [
+    {
+      "id": "A1",
+      "name": "同节点同动作重复留痕",
+      "source": "case_event"
+    },
+    {
+      "id": "A2",
+      "name": "事件命名规范",
+      "source": "case_event"
+    },
+    {
+      "id": "B1",
+      "name": "金额链路自洽",
+      "source": "reimbursement_case"
+    },
+    {
+      "id": "B2",
+      "name": "付款回执完整性",
+      "source": "reimbursement_case"
+    },
+    {
+      "id": "C2",
+      "name": "条款引用对账",
+      "source": "rag_trace"
+    },
+    {
+      "id": "C3",
+      "name": "N3 必查工具覆盖",
+      "source": "tool_trace"
+    },
+    {
+      "id": "D1",
+      "name": "批准与付款分离",
+      "source": "human_decision"
+    },
+    {
+      "id": "E1",
+      "name": "审批行为集中度",
+      "source": "human_decision"
+    }
+  ],
+  "c2_stat": {
+    "traces": 21,
+    "cited": 51,
+    "bad": 0
+  },
+  "findings": [
+    {
+      "check_id": "A1",
+      "check_name": "同节点同动作重复留痕",
+      "severity": "P1",
+      "title": "N4.confirm 重复 2 次",
+      "subject": "CMPHTTP001",
+      "message": "同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:46:56 | 2026-12-03 10:46:57，payload 完全相同",
+      "evidence": {
+        "event_ids": [
+          46,
+          47
+        ],
+        "event_type": "N4.confirm",
+        "count": 2
+      },
+      "suggestion": "检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复",
+      "source": "rule"
+    },
+    {
+      "check_id": "A1",
+      "check_name": "同节点同动作重复留痕",
+      "severity": "P1",
+      "title": "N4.confirm 重复 2 次",
+      "subject": "CMPHTTP002",
+      "message": "同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:49:00 | 2026-12-03 10:49:02，payload 完全相同",
+      "evidence": {
+        "event_ids": [
+          54,
+          55
+        ],
+        "event_type": "N4.confirm",
+        "count": 2
+      },
+      "suggestion": "检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复",
+      "source": "rule"
+    },
+    {
+      "check_id": "A1",
+      "check_name": "同节点同动作重复留痕",
+      "severity": "P1",
+      "title": "N4.confirm 重复 2 次",
+      "subject": "N5FIX001",
+      "message": "同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 12:18:49 | 2026-12-03 12:18:51，payload 完全相同",
+      "evidence": {
+        "event_ids": [
+          98,
+          99
+        ],
+        "event_type": "N4.confirm",
+        "count": 2
+      },
+      "suggestion": "检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复",
+      "source": "rule"
+    },
+    {
+      "check_id": "A1",
+      "check_name": "同节点同动作重复留痕",
+      "severity": "P1",
+      "title": "N4.confirm 重复 2 次",
+      "subject": "N5FIX002",
+      "message": "同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 12:19:32 | 2026-12-03 12:19:33，payload 完全相同",
+      "evidence": {
+        "event_ids": [
+          107,
+          108
+        ],
+        "event_type": "N4.confirm",
+        "count": 2
+      },
+      "suggestion": "检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复",
+      "source": "rule"
+    },
+    {
+      "check_id": "A1",
+      "check_name": "同节点同动作重复留痕",
+      "severity": "P1",
+      "title": "N4.confirm 重复 2 次",
+      "subject": "PIPE001",
+      "message": "同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:58:24 | 2026-12-03 10:58:26，payload 完全相同",
+      "evidence": {
+        "event_ids": [
+          62,
+          63
+        ],
+        "event_type": "N4.confirm",
+        "count": 2
+      },
+      "suggestion": "检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复",
+      "source": "rule"
+    },
+    {
+      "check_id": "A1",
+      "check_name": "同节点同动作重复留痕",
+      "severity": "P1",
+      "title": "N4.confirm 重复 2 次",
+      "subject": "RAGFIX001",
+      "message": "同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:20:23 | 2026-12-03 10:20:24，payload 完全相同",
+      "evidence": {
+        "event_ids": [
+          38,
+          39
+        ],
+        "event_type": "N4.confirm",
+        "count": 2
+      },
+      "suggestion": "检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复",
+      "source": "rule"
+    },
+    {
+      "check_id": "A1",
+      "check_name": "同节点同动作重复留痕",
+      "severity": "P1",
+      "title": "N4.confirm 重复 2 次",
+      "subject": "RAGPERSIST001",
+      "message": "同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:09:01 | 2026-12-03 10:09:02，payload 完全相同",
+      "evidence": {
+        "event_ids": [
+          30,
+          31
+        ],
+        "event_type": "N4.confirm",
+        "count": 2
+      },
+      "suggestion": "检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复",
+      "source": "rule"
+    },
+    {
+      "check_id": "B2",
+      "check_name": "付款回执完整性",
+      "severity": "P1",
+      "title": "付款回执缺少金额与时间",
+      "subject": "8 笔",
+      "message": "回执仅存编号，无 amount_cents / paid_at，无法与批准金额核对：DEMO001, E2E2BATCH, FIXCHECK, N5FIX001, N5FIX002, N6ADJ001, SMOKE_LAYOUT, SMOKE_SPLIT",
+      "evidence": {
+        "cases": [
+          "DEMO001",
+          "E2E2BATCH",
+          "FIXCHECK",
+          "N5FIX001",
+          "N5FIX002",
+          "N6ADJ001",
+          "SMOKE_LAYOUT",
+          "SMOKE_SPLIT"
+        ]
+      },
+      "suggestion": "回执结构补齐金额、到账时间、付款账户，否则付款环节无法对账",
+      "source": "rule"
+    },
+    {
+      "check_id": "C3",
+      "check_name": "N3 必查工具覆盖",
+      "severity": "P1",
+      "title": "N3 未核对项目信息",
+      "subject": "E2E204232",
+      "message": "该单最终确认了项目承担 {\"P101\": \"全部计入P101\"}，但 N3 工具轨迹中没有 check_project",
+      "evidence": {
+        "case_id": "E2E204232",
+        "allocation": {
+          "P101": "全部计入P101"
+        },
+        "tools": [
+          "FINISH",
+          "check_missing",
+          "explain_rule"
+        ]
+      },
+      "suggestion": "有项目归属的单据应在初检阶段核对项目，建议将 check_project 提为有项目时的必查项",
+      "source": "rule"
+    },
+    {
+      "check_id": "C3",
+      "check_name": "N3 必查工具覆盖",
+      "severity": "P1",
+      "title": "N3 未核对项目信息",
+      "subject": "FIXCHECK",
+      "message": "该单最终确认了项目承担 {\"P101\": \"P101承担\"}，但 N3 工具轨迹中没有 check_project",
+      "evidence": {
+        "case_id": "FIXCHECK",
+        "allocation": {
+          "P101": "P101承担"
+        },
+        "tools": [
+          "FINISH",
+          "check_missing",
+          "explain_rule"
+        ]
+      },
+      "suggestion": "有项目归属的单据应在初检阶段核对项目，建议将 check_project 提为有项目时的必查项",
+      "source": "rule"
+    },
+    {
+      "check_id": "C3",
+      "check_name": "N3 必查工具覆盖",
+      "severity": "P1",
+      "title": "N3 未核对项目信息",
+      "subject": "N6ADJ001",
+      "message": "该单最终确认了项目承担 {\"P101\": \"threshold verify\"}，但 N3 工具轨迹中没有 check_project",
+      "evidence": {
+        "case_id": "N6ADJ001",
+        "allocation": {
+          "P101": "threshold verify"
+        },
+        "tools": [
+          "FINISH",
+          "check_missing",
+          "explain_rule"
+        ]
+      },
+      "suggestion": "有项目归属的单据应在初检阶段核对项目，建议将 check_project 提为有项目时的必查项",
+      "source": "rule"
+    },
+    {
+      "check_id": "C3",
+      "check_name": "N3 必查工具覆盖",
+      "severity": "P1",
+      "title": "N3 未核对项目信息",
+      "subject": "SMOKE_LAYOUT",
+      "message": "该单最终确认了项目承担 {\"P101\": \"确认承担\"}，但 N3 工具轨迹中没有 check_project",
+      "evidence": {
+        "case_id": "SMOKE_LAYOUT",
+        "allocation": {
+          "P101": "确认承担"
+        },
+        "tools": [
+          "FINISH",
+          "check_missing"
+        ]
+      },
+      "suggestion": "有项目归属的单据应在初检阶段核对项目，建议将 check_project 提为有项目时的必查项",
+      "source": "rule"
+    },
+    {
+      "check_id": "A2",
+      "check_name": "事件命名规范",
+      "severity": "P2",
+      "title": "非标准事件名 N2.submit",
+      "subject": "全局",
+      "message": "事件类型 N2.submit 不在标准枚举内，共 3 条，涉及 E2E204232, E2E2BATCH, FIXCHECK，建议统一为 N2.submitted",
+      "evidence": {
+        "event_type": "N2.submit",
+        "count": 3,
+        "case_ids": [
+          "E2E204232",
+          "E2E2BATCH",
+          "FIXCHECK"
+        ]
+      },
+      "suggestion": "统一事件名并补一份事件类型枚举校验，避免下游按前缀分组时漏算",
+      "source": "rule"
+    },
+    {
+      "check_id": "E1",
+      "check_name": "审批行为集中度",
+      "severity": "P3",
+      "title": "出纳 叶书 在 N8 全部为 paid",
+      "subject": "出纳 叶书 / N8",
+      "message": "8 次处理全部为 paid，无驳回、无退回、无核减",
+      "evidence": {
+        "role": "出纳 叶书",
+        "node": "N8",
+        "count": 8,
+        "action": "paid"
+      },
+      "suggestion": "样本量小时可能正常，建议扩大样本后复核是否存在形式审批",
+      "source": "rule"
+    },
+    {
+      "check_id": "E1",
+      "check_name": "审批行为集中度",
+      "severity": "P3",
+      "title": "部门负责人 在 N1 全部为 approved",
+      "subject": "部门负责人 / N1",
+      "message": "21 次处理全部为 approved，无驳回、无退回、无核减",
+      "evidence": {
+        "role": "部门负责人",
+        "node": "N1",
+        "count": 21,
+        "action": "approved"
+      },
+      "suggestion": "样本量小时可能正常，建议扩大样本后复核是否存在形式审批",
+      "source": "rule"
+    },
+    {
+      "check_id": "E1",
+      "check_name": "审批行为集中度",
+      "severity": "P3",
+      "title": "部门负责人 在 N6 全部为 approved",
+      "subject": "部门负责人 / N6",
+      "message": "14 次处理全部为 approved，无驳回、无退回、无核减",
+      "evidence": {
+        "role": "部门负责人",
+        "node": "N6",
+        "count": 14,
+        "action": "approved"
+      },
+      "suggestion": "样本量小时可能正常，建议扩大样本后复核是否存在形式审批",
+      "source": "rule"
+    },
+    {
+      "check_id": "E1",
+      "check_name": "审批行为集中度",
+      "severity": "P3",
+      "title": "项目负责人(P101) 在 N4 全部为 confirm",
+      "subject": "项目负责人(P101) / N4",
+      "message": "19 次处理全部为 confirm，无驳回、无退回、无核减",
+      "evidence": {
+        "role": "项目负责人(P101)",
+        "node": "N4",
+        "count": 19,
+        "action": "confirm"
+      },
+      "suggestion": "样本量小时可能正常，建议扩大样本后复核是否存在形式审批",
+      "source": "rule"
+    }
+  ]
+}

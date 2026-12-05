@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>差旅报销审计报告 AR-20261204-001</title>
+<style>
+  :root { --ink:#1a1a1a; --muted:#6b6b6b; --line:#e3e3df; --bg:#ffffff; --soft:#f7f7f4; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--soft); color:var(--ink);
+         font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+         font-size:14px; line-height:1.7; }
+  .page { max-width:920px; margin:32px auto; background:var(--bg); padding:56px 64px 72px;
+           border:1px solid var(--line); }
+  header { border-bottom:2px solid var(--ink); padding-bottom:18px; margin-bottom:28px; }
+  .kicker { font-size:12px; letter-spacing:.12em; color:var(--muted); text-transform:uppercase; }
+  h1 { font-size:24px; font-weight:500; margin:6px 0 14px; letter-spacing:.01em; }
+  .meta { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; font-size:12.5px; }
+  .meta div span { display:block; color:var(--muted); font-size:11.5px; margin-bottom:2px; }
+  h2 { font-size:16px; font-weight:500; margin:36px 0 14px; padding-bottom:8px;
+        border-bottom:1px solid var(--line); }
+  h3 { font-size:14px; font-weight:500; margin:26px 0 10px; }
+  .cnt { float:right; font-weight:400; font-size:12px; color:var(--muted); }
+  .cards { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:18px 0 8px; }
+  .card { border:1px solid var(--line); padding:14px 16px; }
+  .card .n { font-size:26px; font-weight:500; line-height:1.2; }
+  .card .t { font-size:12px; color:var(--muted); margin-top:2px; }
+  .card.p0 { border-left:3px solid #A32D2D; } .card.p0 .n { color:#A32D2D; }
+  .card.p1 { border-left:3px solid #BA7517; } .card.p1 .n { color:#BA7517; }
+  .card.p2 { border-left:3px solid #185FA5; } .card.p2 .n { color:#185FA5; }
+  .card.p3 { border-left:3px solid #888780; } .card.p3 .n { color:#5F5E5A; }
+  table { width:100%; border-collapse:collapse; font-size:13px; margin-top:8px; }
+  th { text-align:left; font-weight:500; font-size:12px; color:var(--muted);
+        border-bottom:1px solid var(--line); padding:8px 10px; background:#fbfbf9; }
+  td { border-bottom:1px solid var(--line); padding:9px 10px; vertical-align:top; }
+  .mono { font-family:ui-monospace,"Cascadia Mono",Consolas,monospace; font-size:12px; }
+  .muted { color:var(--muted); }
+  .badge { display:inline-block; font-size:11px; padding:1px 7px; border-radius:3px;
+            white-space:nowrap; font-weight:500; }
+  .s0 { background:#FCEBEB; color:#A32D2D; }
+  .s1 { background:#FAEEDA; color:#854F0B; }
+  .s2 { background:#E6F1FB; color:#185FA5; }
+  .s3 { background:#F1EFE8; color:#5F5E5A; }
+  .finding { border-left:2px solid var(--line); padding:2px 0 2px 16px; margin:14px 0; }
+  .fhead { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
+  .ftitle { font-weight:500; }
+  .fsub { color:var(--muted); }
+  .fmsg { margin:6px 0 4px; }
+  .fev, .fsug { margin:3px 0; font-size:12.5px; color:#333; }
+  .lbl { display:inline-block; min-width:56px; color:var(--muted); font-size:11.5px; }
+  code { font-family:ui-monospace,Consolas,monospace; font-size:11.5px;
+          background:#f5f5f2; padding:1px 5px; border-radius:2px;
+          word-break:break-all; }
+  .note { margin-top:10px; padding:12px 16px; background:#fbfbf9; border:1px solid var(--line);
+           font-size:12.5px; color:#444; }
+  .note b { font-weight:500; }
+  footer { margin-top:44px; padding-top:16px; border-top:1px solid var(--line);
+            font-size:11.5px; color:var(--muted); }
+  @media print { body { background:#fff; } .page { border:0; margin:0; padding:0; max-width:none; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="kicker">内部审计 · 流程合规</div>
+    <h1>差旅报销审计报告</h1>
+    <div class="meta">
+      <div><span>报告编号</span><b class="mono">AR-20261204-001</b></div>
+      <div><span>扫描范围</span><b>全库</b></div>
+      <div><span>数据截止</span><b class="mono">2026-12-04 16:47:15</b></div>
+      <div><span>生成时间</span><b class="mono">2026-12-04 16:47:15</b></div>
+      <div><span>生成人</span><b>系统规则引擎</b></div>
+      <div><span>规则版本</span><b class="mono">v1.0</b></div>
+    </div>
+  </header>
+
+  <h2>一、总体情况</h2>
+  <p>本期共扫描单据 <b>22</b> 笔、事件 <b>158</b> 条、
+     人工决定 <b>136</b> 条、工具轨迹 <b>72</b> 条，
+     执行检查项 <b>8</b> 项，共发现 <b>17</b> 项问题。</p>
+  <div class="cards">
+    <div class="card p0"><div class="n">0</div><div class="t">P0 阻断</div></div>
+    <div class="card p1"><div class="n">12</div><div class="t">P1 高</div></div>
+    <div class="card p2"><div class="n">1</div><div class="t">P2 中</div></div>
+    <div class="card p3"><div class="n">4</div><div class="t">P3 观察</div></div>
+  </div>
+  <div class="note">
+    <b>通过项：</b>条款引用对账覆盖 21 条检索记录、51 个条款号引用，越界 0 条；批准与付款分离检查覆盖全部已付款单据。
+  </div>
+
+  <h2>二、问题清单</h2>
+  <table>
+    <thead><tr><th style="width:60px">检查项</th><th style="width:78px">级别</th>
+      <th style="width:150px">对象</th><th>问题</th><th style="width:130px">类别</th></tr></thead>
+    <tbody>
+    <tr>
+      <td class="mono">A1</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">CMPHTTP001</td>
+      <td>N4.confirm 重复 2 次</td>
+      <td class="muted">同节点同动作重复留痕</td>
+    </tr>
+    <tr>
+      <td class="mono">A1</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">CMPHTTP002</td>
+      <td>N4.confirm 重复 2 次</td>
+      <td class="muted">同节点同动作重复留痕</td>
+    </tr>
+    <tr>
+      <td class="mono">A1</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">N5FIX001</td>
+      <td>N4.confirm 重复 2 次</td>
+      <td class="muted">同节点同动作重复留痕</td>
+    </tr>
+    <tr>
+      <td class="mono">A1</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">N5FIX002</td>
+      <td>N4.confirm 重复 2 次</td>
+      <td class="muted">同节点同动作重复留痕</td>
+    </tr>
+    <tr>
+      <td class="mono">A1</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">PIPE001</td>
+      <td>N4.confirm 重复 2 次</td>
+      <td class="muted">同节点同动作重复留痕</td>
+    </tr>
+    <tr>
+      <td class="mono">A1</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">RAGFIX001</td>
+      <td>N4.confirm 重复 2 次</td>
+      <td class="muted">同节点同动作重复留痕</td>
+    </tr>
+    <tr>
+      <td class="mono">A1</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">RAGPERSIST001</td>
+      <td>N4.confirm 重复 2 次</td>
+      <td class="muted">同节点同动作重复留痕</td>
+    </tr>
+    <tr>
+      <td class="mono">B2</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">8 笔</td>
+      <td>付款回执缺少金额与时间</td>
+      <td class="muted">付款回执完整性</td>
+    </tr>
+    <tr>
+      <td class="mono">C3</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">E2E204232</td>
+      <td>N3 未核对项目信息</td>
+      <td class="muted">N3 必查工具覆盖</td>
+    </tr>
+    <tr>
+      <td class="mono">C3</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">FIXCHECK</td>
+      <td>N3 未核对项目信息</td>
+      <td class="muted">N3 必查工具覆盖</td>
+    </tr>
+    <tr>
+      <td class="mono">C3</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">N6ADJ001</td>
+      <td>N3 未核对项目信息</td>
+      <td class="muted">N3 必查工具覆盖</td>
+    </tr>
+    <tr>
+      <td class="mono">C3</td>
+      <td><span class="badge s1">P1 高</span></td>
+      <td class="mono">SMOKE_LAYOUT</td>
+      <td>N3 未核对项目信息</td>
+      <td class="muted">N3 必查工具覆盖</td>
+    </tr>
+    <tr>
+      <td class="mono">A2</td>
+      <td><span class="badge s2">P2 中</span></td>
+      <td class="mono">全局</td>
+      <td>非标准事件名 N2.submit</td>
+      <td class="muted">事件命名规范</td>
+    </tr>
+    <tr>
+      <td class="mono">E1</td>
+      <td><span class="badge s3">P3 观察</span></td>
+      <td class="mono">出纳 叶书 / N8</td>
+      <td>出纳 叶书 在 N8 全部为 paid</td>
+      <td class="muted">审批行为集中度</td>
+    </tr>
+    <tr>
+      <td class="mono">E1</td>
+      <td><span class="badge s3">P3 观察</span></td>
+      <td class="mono">部门负责人 / N1</td>
+      <td>部门负责人 在 N1 全部为 approved</td>
+      <td class="muted">审批行为集中度</td>
+    </tr>
+    <tr>
+      <td class="mono">E1</td>
+      <td><span class="badge s3">P3 观察</span></td>
+      <td class="mono">部门负责人 / N6</td>
+      <td>部门负责人 在 N6 全部为 approved</td>
+      <td class="muted">审批行为集中度</td>
+    </tr>
+    <tr>
+      <td class="mono">E1</td>
+      <td><span class="badge s3">P3 观察</span></td>
+      <td class="mono">项目负责人(P101) / N4</td>
+      <td>项目负责人(P101) 在 N4 全部为 confirm</td>
+      <td class="muted">审批行为集中度</td>
+    </tr></tbody>
+  </table>
+
+  <h2>三、逐条明细</h2>
+  
+  <section class="ck">
+    <h3><span class="mono">A1</span> 同节点同动作重复留痕<span class="cnt">7 项</span></h3>
+    
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N4.confirm 重复 2 次</span>
+          <span class="fsub mono">CMPHTTP001</span>
+        </div>
+        <p class="fmsg">同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:46:56 | 2026-12-03 10:46:57，payload 完全相同</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;event_ids&quot;: [46, 47], &quot;event_type&quot;: &quot;N4.confirm&quot;, &quot;count&quot;: 2}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N4.confirm 重复 2 次</span>
+          <span class="fsub mono">CMPHTTP002</span>
+        </div>
+        <p class="fmsg">同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:49:00 | 2026-12-03 10:49:02，payload 完全相同</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;event_ids&quot;: [54, 55], &quot;event_type&quot;: &quot;N4.confirm&quot;, &quot;count&quot;: 2}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N4.confirm 重复 2 次</span>
+          <span class="fsub mono">N5FIX001</span>
+        </div>
+        <p class="fmsg">同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 12:18:49 | 2026-12-03 12:18:51，payload 完全相同</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;event_ids&quot;: [98, 99], &quot;event_type&quot;: &quot;N4.confirm&quot;, &quot;count&quot;: 2}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N4.confirm 重复 2 次</span>
+          <span class="fsub mono">N5FIX002</span>
+        </div>
+        <p class="fmsg">同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 12:19:32 | 2026-12-03 12:19:33，payload 完全相同</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;event_ids&quot;: [107, 108], &quot;event_type&quot;: &quot;N4.confirm&quot;, &quot;count&quot;: 2}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N4.confirm 重复 2 次</span>
+          <span class="fsub mono">PIPE001</span>
+        </div>
+        <p class="fmsg">同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:58:24 | 2026-12-03 10:58:26，payload 完全相同</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;event_ids&quot;: [62, 63], &quot;event_type&quot;: &quot;N4.confirm&quot;, &quot;count&quot;: 2}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N4.confirm 重复 2 次</span>
+          <span class="fsub mono">RAGFIX001</span>
+        </div>
+        <p class="fmsg">同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:20:23 | 2026-12-03 10:20:24，payload 完全相同</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;event_ids&quot;: [38, 39], &quot;event_type&quot;: &quot;N4.confirm&quot;, &quot;count&quot;: 2}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N4.confirm 重复 2 次</span>
+          <span class="fsub mono">RAGPERSIST001</span>
+        </div>
+        <p class="fmsg">同一单据的 N4.confirm 写入了 2 条，时间 2026-12-03 10:09:01 | 2026-12-03 10:09:02，payload 完全相同</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;event_ids&quot;: [30, 31], &quot;event_type&quot;: &quot;N4.confirm&quot;, &quot;count&quot;: 2}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>检查该节点 event 写入位置是否在 interrupt() 之前，resume 重放会导致重复</p>
+      </div>
+  </section>
+  <section class="ck">
+    <h3><span class="mono">B2</span> 付款回执完整性<span class="cnt">1 项</span></h3>
+    
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">付款回执缺少金额与时间</span>
+          <span class="fsub mono">8 笔</span>
+        </div>
+        <p class="fmsg">回执仅存编号，无 amount_cents / paid_at，无法与批准金额核对：DEMO001, E2E2BATCH, FIXCHECK, N5FIX001, N5FIX002, N6ADJ001, SMOKE_LAYOUT, SMOKE_SPLIT</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;cases&quot;: [&quot;DEMO001&quot;, &quot;E2E2BATCH&quot;, &quot;FIXCHECK&quot;, &quot;N5FIX001&quot;, &quot;N5FIX002&quot;, &quot;N6ADJ001&quot;, &quot;SMOKE_LAYOUT&quot;, &quot;SMOKE_SPLIT&quot;]}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>回执结构补齐金额、到账时间、付款账户，否则付款环节无法对账</p>
+      </div>
+  </section>
+  <section class="ck">
+    <h3><span class="mono">C3</span> N3 必查工具覆盖<span class="cnt">4 项</span></h3>
+    
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N3 未核对项目信息</span>
+          <span class="fsub mono">E2E204232</span>
+        </div>
+        <p class="fmsg">该单最终确认了项目承担 {&quot;P101&quot;: &quot;全部计入P101&quot;}，但 N3 工具轨迹中没有 check_project</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;case_id&quot;: &quot;E2E204232&quot;, &quot;allocation&quot;: {&quot;P101&quot;: &quot;全部计入P101&quot;}, &quot;tools&quot;: [&quot;FINISH&quot;, &quot;check_missing&quot;, &quot;explain_rule&quot;]}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>有项目归属的单据应在初检阶段核对项目，建议将 check_project 提为有项目时的必查项</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N3 未核对项目信息</span>
+          <span class="fsub mono">FIXCHECK</span>
+        </div>
+        <p class="fmsg">该单最终确认了项目承担 {&quot;P101&quot;: &quot;P101承担&quot;}，但 N3 工具轨迹中没有 check_project</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;case_id&quot;: &quot;FIXCHECK&quot;, &quot;allocation&quot;: {&quot;P101&quot;: &quot;P101承担&quot;}, &quot;tools&quot;: [&quot;FINISH&quot;, &quot;check_missing&quot;, &quot;explain_rule&quot;]}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>有项目归属的单据应在初检阶段核对项目，建议将 check_project 提为有项目时的必查项</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N3 未核对项目信息</span>
+          <span class="fsub mono">N6ADJ001</span>
+        </div>
+        <p class="fmsg">该单最终确认了项目承担 {&quot;P101&quot;: &quot;threshold verify&quot;}，但 N3 工具轨迹中没有 check_project</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;case_id&quot;: &quot;N6ADJ001&quot;, &quot;allocation&quot;: {&quot;P101&quot;: &quot;threshold verify&quot;}, &quot;tools&quot;: [&quot;FINISH&quot;, &quot;check_missing&quot;, &quot;explain_rule&quot;]}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>有项目归属的单据应在初检阶段核对项目，建议将 check_project 提为有项目时的必查项</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s1">P1 高</span>
+          <span class="ftitle">N3 未核对项目信息</span>
+          <span class="fsub mono">SMOKE_LAYOUT</span>
+        </div>
+        <p class="fmsg">该单最终确认了项目承担 {&quot;P101&quot;: &quot;确认承担&quot;}，但 N3 工具轨迹中没有 check_project</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;case_id&quot;: &quot;SMOKE_LAYOUT&quot;, &quot;allocation&quot;: {&quot;P101&quot;: &quot;确认承担&quot;}, &quot;tools&quot;: [&quot;FINISH&quot;, &quot;check_missing&quot;]}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>有项目归属的单据应在初检阶段核对项目，建议将 check_project 提为有项目时的必查项</p>
+      </div>
+  </section>
+  <section class="ck">
+    <h3><span class="mono">A2</span> 事件命名规范<span class="cnt">1 项</span></h3>
+    
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s2">P2 中</span>
+          <span class="ftitle">非标准事件名 N2.submit</span>
+          <span class="fsub mono">全局</span>
+        </div>
+        <p class="fmsg">事件类型 N2.submit 不在标准枚举内，共 3 条，涉及 E2E204232, E2E2BATCH, FIXCHECK，建议统一为 N2.submitted</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;event_type&quot;: &quot;N2.submit&quot;, &quot;count&quot;: 3, &quot;case_ids&quot;: [&quot;E2E204232&quot;, &quot;E2E2BATCH&quot;, &quot;FIXCHECK&quot;]}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>统一事件名并补一份事件类型枚举校验，避免下游按前缀分组时漏算</p>
+      </div>
+  </section>
+  <section class="ck">
+    <h3><span class="mono">E1</span> 审批行为集中度<span class="cnt">4 项</span></h3>
+    
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s3">P3 观察</span>
+          <span class="ftitle">出纳 叶书 在 N8 全部为 paid</span>
+          <span class="fsub mono">出纳 叶书 / N8</span>
+        </div>
+        <p class="fmsg">8 次处理全部为 paid，无驳回、无退回、无核减</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;role&quot;: &quot;出纳 叶书&quot;, &quot;node&quot;: &quot;N8&quot;, &quot;count&quot;: 8, &quot;action&quot;: &quot;paid&quot;}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>样本量小时可能正常，建议扩大样本后复核是否存在形式审批</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s3">P3 观察</span>
+          <span class="ftitle">部门负责人 在 N1 全部为 approved</span>
+          <span class="fsub mono">部门负责人 / N1</span>
+        </div>
+        <p class="fmsg">21 次处理全部为 approved，无驳回、无退回、无核减</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;role&quot;: &quot;部门负责人&quot;, &quot;node&quot;: &quot;N1&quot;, &quot;count&quot;: 21, &quot;action&quot;: &quot;approved&quot;}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>样本量小时可能正常，建议扩大样本后复核是否存在形式审批</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s3">P3 观察</span>
+          <span class="ftitle">部门负责人 在 N6 全部为 approved</span>
+          <span class="fsub mono">部门负责人 / N6</span>
+        </div>
+        <p class="fmsg">14 次处理全部为 approved，无驳回、无退回、无核减</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;role&quot;: &quot;部门负责人&quot;, &quot;node&quot;: &quot;N6&quot;, &quot;count&quot;: 14, &quot;action&quot;: &quot;approved&quot;}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>样本量小时可能正常，建议扩大样本后复核是否存在形式审批</p>
+      </div>
+      <div class="finding">
+        <div class="fhead">
+          <span class="badge s3">P3 观察</span>
+          <span class="ftitle">项目负责人(P101) 在 N4 全部为 confirm</span>
+          <span class="fsub mono">项目负责人(P101) / N4</span>
+        </div>
+        <p class="fmsg">19 次处理全部为 confirm，无驳回、无退回、无核减</p>
+        <p class="fev"><span class="lbl">证据</span><code>{&quot;role&quot;: &quot;项目负责人(P101)&quot;, &quot;node&quot;: &quot;N4&quot;, &quot;count&quot;: 19, &quot;action&quot;: &quot;confirm&quot;}</code></p>
+        <p class="fsug"><span class="lbl">处置建议</span>样本量小时可能正常，建议扩大样本后复核是否存在形式审批</p>
+      </div>
+  </section>
+
+  <h2>四、检查项与数据来源</h2>
+  <table>
+    <thead><tr><th style="width:80px">编号</th><th>检查项</th><th style="width:200px">数据来源</th></tr></thead>
+    <tbody><tr><td class='mono'>A1</td><td>同节点同动作重复留痕</td><td class='mono muted'>case_event</td></tr><tr><td class='mono'>A2</td><td>事件命名规范</td><td class='mono muted'>case_event</td></tr><tr><td class='mono'>B1</td><td>金额链路自洽</td><td class='mono muted'>reimbursement_case</td></tr><tr><td class='mono'>B2</td><td>付款回执完整性</td><td class='mono muted'>reimbursement_case</td></tr><tr><td class='mono'>C2</td><td>条款引用对账</td><td class='mono muted'>rag_trace</td></tr><tr><td class='mono'>C3</td><td>N3 必查工具覆盖</td><td class='mono muted'>tool_trace</td></tr><tr><td class='mono'>D1</td><td>批准与付款分离</td><td class='mono muted'>human_decision</td></tr><tr><td class='mono'>E1</td><td>审批行为集中度</td><td class='mono muted'>human_decision</td></tr></tbody>
+  </table>
+
+  <footer>
+    本报告由规则引擎基于业务库只读快照生成，所有数字与单据编号均直接取自查询结果，未经模型改写。
+    每条发现附证据指针（event_id / decision_id / 条款号），可回溯至原始记录。
+    报告为快照：生成时冻结当期发现，业务数据后续变化不影响本报告内容。
+  </footer>
+</div>
+</body>
+</html>

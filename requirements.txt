@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+sqlalchemy
+langgraph
+langgraph-checkpoint-sqlite
+langsmith
+pydantic
+pyyaml
+jieba
+sqlite-vec
+httpx
