@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -285,22 +286,31 @@ class ContextManager:
     # ---------------- A 轨：历史摘要（唯一允许用模型的压缩） ----------------
     SUMMARY_PROMPT = (
         "把下面这段客服对话压成不超过 4 句。必须逐字保留：单号、金额、条款号、"
-        "用户的明确诉求、已经给出的结论。不要评价用户情绪，不要补充对话里没有的信息。"
+        "用户的明确诉求、已经给出的结论。不要评价用户情绪，不要补充对话里没有的信息。\n"
+        "注意：「已经给出的结论」要**原句照抄**（整句搬进摘要即可），"
+        "不要换措辞、不要合并改写、不要润色。结论被改写就等于结论被替换，"
+        "而这份摘要会被用来回答用户的下一个问题。"
     )
 
     def summarize(self, history: list[dict], prev_summary: str = "",
-                  anchors: list[str] | None = None) -> str:
-        """滚动摘要 + 锚点校验。
+                  anchors: list[str] | None = None, conclusion: str = "") -> str:
+        """滚动摘要 + 锚点校验 + 结论原句追加。
 
         A 轨可以用模型（历史是叙述，改写不损失事实性，错了下一轮还能重查）；
         B 轨（工具结果）绝不能用模型 —— 那是事实。
         压缩后锚点缺失就回退未压缩版本：宁可多花 token，不可丢单号。
+
+        `conclusion` 是必须原样活下去的那句结论。**由代码追加，不指望模型抄。**
+        实测（evaluation/cs_compress_ab.py）：只写提示词要求"原句照抄"，
+        20 个真实会话里只有 40% 真的照抄了，其余被润色成同义句。
+        "压成 4 句 + 逐字保留结论" 这两个要求同时交给模型是自相矛盾的，
+        它必然在"短"和"准"之间选短。所以：叙述归模型，事实归代码。
         """
         if not history:
             return prev_summary
         raw = "\n".join(f"{m.get('role')}: {m.get('content', '')[:300]}" for m in history[-12:])
         if self.model is None:
-            return _rule_summary(raw, prev_summary, anchors or [])
+            return _with_conclusion(_rule_summary(raw, prev_summary, anchors or []), conclusion)
 
         try:
             text = self.model.chat(
@@ -309,15 +319,31 @@ class ContextManager:
                 temperature=0.0,
             ).strip()
         except Exception:
-            return _rule_summary(raw, prev_summary, anchors or [])
+            return _with_conclusion(_rule_summary(raw, prev_summary, anchors or []), conclusion)
 
         if not text:
-            return _rule_summary(raw, prev_summary, anchors or [])
+            return _with_conclusion(_rule_summary(raw, prev_summary, anchors or []), conclusion)
         missing = [a for a in (anchors or []) if a and a not in text]
         if missing:
             # 锚点丢了：不打补丁、不重试改写，直接回退规则版（确定且不丢事实）
-            return _rule_summary(raw, prev_summary, anchors or [])
+            return _with_conclusion(_rule_summary(raw, prev_summary, anchors or []), conclusion)
+        return _with_conclusion(text, conclusion)
+
+
+def _norm_loose(text: str) -> str:
+    """去空白与标点后比对：模型常做"标点归一化"，那不算改写事实。"""
+    return re.sub(r"[\s:：,，。;；、\-—()（）\[\]【】]", "", text or "")
+
+
+def _with_conclusion(text: str, conclusion: str) -> str:
+    """结论由代码追加。已经有了就不重复加（避免摘要越滚越长）。"""
+    c = (conclusion or "").strip()
+    if not c:
         return text
+    first = c.split("。")[0][:140].strip()
+    if not first or _norm_loose(first) in _norm_loose(text):
+        return text
+    return f"{text} / 结论：{first}".strip()
 
 
 def _rule_summary(raw: str, prev: str, anchors: list[str]) -> str:
@@ -332,11 +358,50 @@ def _rule_summary(raw: str, prev: str, anchors: list[str]) -> str:
     return " / ".join(parts)[:400]
 
 
+def _shrink(v: Any, room: int) -> Any:
+    """把一个值截短到 room 字节内。返回 None = 连个壳都放不下。
+
+    截短而不是丢弃：丢掉的字段在模型看来等于"这个事实不存在"，
+    截短至少保留"有这么一条 + 开头几个字"，模型知道它被省略了。
+    """
+    if room <= 8:
+        return None
+    if isinstance(v, str):
+        return v[: max(room - 1, 1)] + "…"
+    if isinstance(v, list):
+        if not v:
+            return []
+        keep, used = [], 2
+        for item in v:
+            size = len(json.dumps(item, ensure_ascii=False, default=str)) + 4
+            if used + size > room - 14:
+                break
+            keep.append(item)
+            used += size
+        return keep if keep else f"共 {len(v)} 项"
+    if isinstance(v, dict):
+        out: dict[str, Any] = {}
+        used = 2
+        for k2, v2 in v.items():
+            size = len(k2) + len(json.dumps(v2, ensure_ascii=False, default=str)) + 6
+            if used + size > room:
+                break
+            out[k2] = v2
+            used += size
+        return out if out else f"共 {len(v)} 个字段"
+    return v
+
+
 def _rule_compress(data: dict, limit: int) -> dict:
     """通用规则压缩：先短标量、再短文本、最后长结构。不含任何业务字段名。
 
     为什么这么排：模型最需要的是"状态、数字、结论"这类短事实；
     长文本（制度原文、事件列表）可以截，短事实截了就等于没有。
+
+    放不下的字段**截短**、不整条丢。早期版本是 `continue` 跳过，
+    结果是：所有字段都很长时输出空字典 —— 压缩比 100%、事实 0%，
+    而且不报错，看起来"压得很干净"。阈值扫描实验就是这么把它抓出来的
+    （800B 档字段保留率 0.00%）。
     """
     out: dict[str, Any] = {}
     used = 2
@@ -352,10 +417,20 @@ def _rule_compress(data: dict, limit: int) -> dict:
     for group in (scalars, short_text, rest):
         for k, v in group:
             size = len(k) + len(json.dumps(v, ensure_ascii=False, default=str)) + 6
-            if used + size > limit:
+            if used + size <= limit:
+                out[k] = v
+                used += size
                 continue
-            out[k] = v
-            used += size
+            v2 = _shrink(v, limit - used - len(k) - 6)
+            if v2 is None:
+                continue
+            out[k] = v2
+            used += len(k) + len(json.dumps(v2, ensure_ascii=False, default=str)) + 6
+
+    if not out and data:
+        # 一个字段都塞不下：至少把键名交出去，让模型知道"有这些字段被省略了"，
+        # 而不是让它以为工具什么都没返回。
+        out = {"_omitted_fields": ",".join(list(data.keys())[:8])}
     return out
 
 

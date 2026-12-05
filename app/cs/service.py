@@ -332,7 +332,8 @@ class CsService:
         new_summary = summary
         if turn_count and (turn_count + 1) % 6 == 0:
             anchors = extract_anchors("\n".join(m.get("content", "") for m in turns))
-            new_summary = ctx.summarize(turns, summary, anchors)
+            new_summary = ctx.summarize(turns, summary, anchors,
+                                        conclusion=result["answer"])
 
         with dao_scope() as dao:
             dao.append_message(session_id, "assistant", result["answer"], result["clauses"])
