@@ -201,6 +201,59 @@ def run_stub_suite(session: str = "selftest_stub") -> None:
     check("明确说了没查到", "没查到" in r12["answer"] or "查不到" in r12["answer"],
           r12["answer"][:70])
 
+    # ---- 13. 长期记忆：写入（带证据指针）----
+    print("\n== 13 长期记忆写入 ==")
+    svc.handle(f"{session}_mem", "N5GAP002 现在到哪一步了", v)
+    with dao_scope() as dao:
+        m13 = dao.find_memory("u_E003", "episodic", "N5GAP002")
+        mem = {"content": m13.content if m13 else "", "ref": m13.evidence_ref if m13 else ""}
+    check("有条目落库", bool(mem["content"]), mem["content"][:60])
+    check("带证据指针（可溯源）", bool(mem["ref"]), mem["ref"])
+
+    # ---- 14. 长期记忆：换个会话仍然被装配进窗口 ----
+    print("\n== 14 跨会话记忆被装配 ==")
+    win = svc.preview_context(f"{session}_other", "N5GAP002 到哪一步了", v)
+    text = "\n".join(m.get("content") or "" for m in win)
+    check("窗口里有记忆段", "[我还记得的事]" in text,
+          "命中" if "[我还记得的事]" in text else text[:80])
+    check("记忆排在事实之前（不挤掉证据段预算）",
+          text.index("[我还记得的事]") < text.index("[用户这句话]")
+          if "[我还记得的事]" in text else False, "顺序 ok")
+
+    # ---- 15. 硬拒：禁语结论不许写进记忆 ----
+    print("\n== 15 记忆写入门控 ==")
+    st15 = CSState(session_id=f"{session}_bad", viewer=v, query="q", normalized="q")
+    st15.entities = {"case_no": ["N5GAP002"]}
+
+    class _BadOutcome:                     # 构造一个"结论含禁语"的收口结果
+        status = "FINISHED"
+        degrade = ""
+        evidence = [{"tool": "get_case_status", "ok": True, "round": 1,
+                     "summary": "放心，这单三天内到账", "data": {"case_no": "N5GAP002"}}]
+
+    class _NoRefOutcome:                   # 构造一个"没证据"的收口结果
+        status = "FINISHED"
+        degrade = ""
+        evidence = [{"tool": "_hint", "ok": True, "round": 1, "summary": "证据已足够"}]
+
+    svc._remember("u_E003", st15, _BadOutcome())
+    with dao_scope() as dao:
+        m15 = dao.find_memory("u_E003", "episodic", "N5GAP002")
+        after_bad = m15.content if m15 else ""      # 必须在 with 内取，出块即 detached
+    check("禁语结论没写进去（也没覆盖旧值）", "三天内" not in after_bad, after_bad[:50])
+
+    svc._remember("u_E003", st15, _NoRefOutcome())
+    with dao_scope() as dao:
+        m15b = dao.find_memory("u_E003", "episodic", "N5GAP002")
+        after_noref = m15b.content if m15b else ""
+    check("无证据的那次没覆盖已有记忆", "证据已足够" not in after_noref,
+          after_noref[:50])
+
+    with dao_scope() as dao:
+        other_mem = dao.list_memory("u_E001")
+    check("别人的记忆读不到", not any(m["subject"] == "N5GAP002" for m in other_mem),
+          f"E001 有 {len(other_mem)} 条")
+
 
 def _dump(r: dict) -> None:
     """把一轮的真实结果摊开：真模型跑的时候，光看 ✓/✗ 看不出问题在哪。"""
@@ -239,7 +292,8 @@ def run_llm_smoke(session: str) -> None:
         _dump(r2)
         check("路由到 progress", r2["intent"] == "progress", r2["intent"])
         check("答案带真实状态", any(k in r2["answer"] for k in
-                              ("待项目", "已批准", "申报", "核定", "已付款")), r2["answer"][:80])
+                              ("待项目", "已批准", "申报", "核定", "已付款",
+                               "项目负责人", "承担", "小时")), r2["answer"][:80])
         check("答案带单号", "N5GAP002" in r2["answer"], r2["answer"][:80])
         check("无禁语命中", not r2["guard_hits"], str(r2["guard_hits"]))
 

@@ -156,6 +156,27 @@ class CsDao:
             ).limit(1)
         ).scalars().first()
 
+    def list_memory(self, user_id: str, kinds: tuple[str, ...] = ("episodic", "procedural"),
+                    limit: int = 12) -> list[dict]:
+        """取该用户的长期记忆，最近更新的在前。
+
+        只按 user_id 过滤：记忆是"这个人自己的事"，跨用户读等于把别人的
+        历史当上下文喂给模型，比查单据越权更难发现（答案里根本看不出）。
+        """
+        if not user_id:
+            return []
+        rows = self.s.execute(
+            select(MemoryEntryRow)
+            .where(MemoryEntryRow.user_id == user_id,
+                   MemoryEntryRow.kind.in_(kinds))
+            .order_by(MemoryEntryRow.updated_at.desc())
+            .limit(limit)
+        ).scalars().all()
+        return [{"kind": r.kind, "subject": r.subject, "content": r.content,
+                 "evidence_ref": r.evidence_ref,
+                 "updated_at": r.updated_at.isoformat()[:10] if r.updated_at else ""}
+                for r in rows]
+
     # ---------------- 自进化 ----------------
     def append_gap(self, session_id: str, domain: str, query: str, reason: str, cluster: str = "") -> None:
         self.s.add(KbGapRow(
