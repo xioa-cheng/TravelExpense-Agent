@@ -154,10 +154,22 @@ TraceSink      model / tool / gate / cache_hit / degrade / finish，落 chat_too
 
 ```bash
 export CS_MODEL=stub          # 不连模型也能跑通全链路，不需要 API key
-python -m app.cs.selftest --model stub           # 21 项验收
+python -m app.cs.selftest --model stub           # 全量验收
+python -m app.cs.selftest --model llm            # 真模型冒烟（需 LLM_API_KEY）
 python -m app.cs.selftest --model replay --session <sid>   # 同一条 trace 逐字重放并断言
+python -m app.cs.selftest --check lock           # 只看会话锁后端
 uvicorn app.main:app --port 8024
 ```
+
+会话锁默认走 `cs.session_lock` 表（`INSERT` 冲突当 SETNX），配了 Redis 就切过去：
+
+```bash
+docker run -d --name cs-redis -p 6379:6379 redis:7-alpine
+export CS_REDIS_URL=redis://127.0.0.1:6379/0
+python scripts/check_redis_lock.py     # 跨副本验证，见下
+```
+
+**为什么不能只靠表锁**：三个进程各用独立 SQLite 同时抢同一会话，表锁 3/3 全放行（互斥完全失效），Redis 只放行 1 个。所以表锁只是**降级路径**，不是多副本方案。`/cs/health` 的 `locks.backend` 会明说当前在用哪个后端——运维不该靠猜。
 
 回放靠 `cs_chat_session.employee_id` 还原数据范围（否则重放别人的单一律 `NOT_FOUND`，比对必然不同），所以身份也落在会话行上。往已有表加列走 `store/base.py::_ensure_columns()` 的 `ALTER TABLE` 简易迁移——「删掉 cs.db 就能升级」不是可以依赖的前提。
 
@@ -185,7 +197,7 @@ curl -X POST localhost:8024/cs/chat \
 | 语义召回弱 | 索引是离线 hash 桶（128 维），同义改写问法召回不准 | 换 bge-m3 之类的 embedding，`index.model_id` 段改完必须 `--rebuild` |
 | 并发写受限 | 单机 SQLite，写密集会抢锁 | 换 PostgreSQL，`DATABASE_URL` 已经支持，SQL 不用改 |
 | 无真实组织架构 | 身份与数据范围是本地模拟（`models/scope.py`） | 接 SSO，`scope_for()` 的签名可保持不变 |
-| 客服无 Redis | 会话锁用 `cs.session_lock` 表 + `INSERT` 冲突模拟 SETNX，摘要存 `chat_session.summary` | 上 Redis 后换 `SETNX` + TTL，锁接口 `try_lock/release_lock` 不用改 |
-| 客服是单进程假设 | 进程内 `ContextManager`，多副本部署会各算各的摘要 | 摘要与锁外置后即可水平扩；轨迹表已按 `session_id` 分区可查 |
+| 客服锁已可外置 | 默认 `cs.session_lock` 表（降级），配 `CS_REDIS_URL` 即用 Redis `SET NX EX` + Lua 比对释放；跨副本实测表锁失效、Redis 互斥成立 | 无 |
+| 客服是单进程假设 | 锁已外置到 Redis，但 `ContextManager` 与摘要仍在进程内，多副本会各算各的 | 摘要外置（Redis / 共享表）后即可水平扩；轨迹表已按 `session_id` 可查 |
 
 另：`config.yaml` 里 `index` 段改动后必须重建索引，否则向量维度与现有索引不一致，检索会静默失效——这一条写 `scripts/check_config.py` 里做启动校验。
