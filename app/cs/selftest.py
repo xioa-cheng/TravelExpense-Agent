@@ -361,6 +361,22 @@ def run_lock_check() -> None:
     release_lock(sid, "ownerC")
     check("表里没有残留锁", lock_stats()["rows"] == 0, str(lock_stats()))
 
+    # 下面两条是锁实现里最容易写错、又极少被测的地方：
+    # ① TTL 兜底：持有者进程崩了不释放，锁必须自己过期，否则该会话永久锁死；
+    # ② owner 比对释放：别人拿错误 owner 调释放，不能把当前持有者的锁删掉。
+    check("A 拿到锁", try_lock(sid, "ownerA", 30), b)
+    release_lock(sid, "ownerC")                  # C 冒充释放
+    still = try_lock(sid, "ownerB", 30)
+    check("冒充释放没删掉别人的锁", not still, "owner 比对生效")
+    release_lock(sid, "ownerA")
+    check("原持有者释放后可以交接", try_lock(sid, "ownerB", 30), b)
+    release_lock(sid, "ownerB")
+
+    check("锁 1 秒 TTL 到期后自动放行", try_lock(sid, "ownerD", 1), "拿到")
+    time.sleep(1.6)                              # 不释放，等它自己过期
+    check("过期后可被他人获取", try_lock(sid, "ownerE", 30), "TTL 兜底生效")
+    release_lock(sid, "ownerE")
+
     if b != "redis":
         print("\n  ! 当前走的是表锁（降级路径）。要切到 Redis：")
         print("      docker run -d --name cs-redis -p 6379:6379 redis:7-alpine")
