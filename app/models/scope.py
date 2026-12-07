@@ -17,6 +17,24 @@ from app.models.case import CaseRecord
 FULL_ACCESS_ROLES = ("财务审核员", "内审", "出纳")
 PROJECT_SCOPED_ROLES = ("项目负责人", "部门负责人")
 
+# HTTP 头只能放 ASCII，对外用英文角色码，内部仍用中文角色名判断数据范围。
+# 主链路与客服共用这一张表，避免两处各写一份、慢慢漂移。
+ROLE_ALIASES = {
+    "employee": "员工",
+    "auditor": "财务审核员",
+    "finance": "财务审核员",
+    "audit": "内审",
+    "cashier": "出纳",
+    "project_owner": "项目负责人",
+    "dept_owner": "部门负责人",
+}
+
+
+def normalize_role(raw: str) -> str:
+    """请求头里的角色码 → 内部中文角色名；未登记的码原样返回，由 scope_for 兜成空范围。"""
+    value = (raw or "").strip()
+    return ROLE_ALIASES.get(value.lower(), value)
+
 
 @dataclass(frozen=True)
 class Viewer:

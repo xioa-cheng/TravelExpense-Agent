@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -24,6 +25,7 @@ from app.db.readonly import ro_session_scope
 from app.db.session import CaseRow, EventRow, HumanDecisionRow, PendingIssueRow
 from app.models.case import CaseRecord
 from app.models.scope import Viewer, scope_for
+from app.timeutil import iso_local
 
 # 启动断言用：主链路改字段名时立刻起不来，而不是静默返回 None
 REQUIRED_COLUMNS: dict[str, set[str]] = {
@@ -75,7 +77,10 @@ def _require(session, viewer: Viewer, case_no: str) -> CaseRecord:
 
 
 def _iso(value: Any) -> str:
-    return value.isoformat(timespec="minutes") if hasattr(value, "isoformat") else (str(value) if value else "")
+    """库里的裸 datetime 是 UTC，展示统一转本地（+08:00），不再原样当本地时间用。"""
+    if isinstance(value, datetime):
+        return iso_local(value)
+    return str(value) if value else ""
 
 
 def load_case(viewer: Viewer, case_no: str) -> dict:

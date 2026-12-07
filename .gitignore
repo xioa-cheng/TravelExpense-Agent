@@ -14,7 +14,14 @@ env/
 *.db-shm
 *.sqlite
 *.sqlite3
+*.bak
+*.dump
 langsmith.log
+
+# 迁移备份与运行期库文件：整个 data/ 不入库
+# 注意：gitignore 没有行尾注释，注释必须独立成行，否则会变成匹配模式的一部分
+data/
+!data/.gitkeep
 
 # ---------- 评测报告（体积大，可重新生成） ----------
 evaluation/reports/

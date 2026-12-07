@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta
 
 from app.graph.state import ReimbursementState
+from app.timeutil import to_local
 
 
 def batch_eligible(ts: datetime | None) -> bool:
@@ -18,20 +19,22 @@ def batch_eligible(ts: datetime | None) -> bool:
 
 
 def next_batch(ts: datetime | None) -> datetime | None:
+    """下一个可发批次时间（同一时区、aware，避免 aware/naive 混比）。"""
     if ts is None:
         return None
     day = ts.date()
     for offset in range(14):
         candidate = day + timedelta(days=offset)
         if candidate.weekday() in (1, 4) and candidate >= day:
-            cutoff = datetime.combine(candidate, time(13, 0))
+            cutoff = datetime.combine(candidate, time(13, 0), tzinfo=ts.tzinfo)
             if ts <= cutoff:
-                return datetime.combine(candidate, time(15, 0))
+                return datetime.combine(candidate, time(15, 0), tzinfo=ts.tzinfo)
     return None
 
 
 def n7(state: ReimbursementState) -> dict:
-    ts = state.get("approval_timestamp")
+    # state 里的批准时间是 UTC；13:00 截单是本地墙钟规则，比较前先换成本地时间
+    ts = to_local(state.get("approval_timestamp"))
     eligible = batch_eligible(ts)
     return {
         "payment_batch_eligible": eligible,

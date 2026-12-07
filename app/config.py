@@ -36,6 +36,7 @@ _ENV_OVERRIDES: dict[str, tuple[str, str, Any]] = {
     "RRF_K": ("rag", "rrf_k", int),
     "EVAL_TRIALS": ("eval", "trials", int),
     "EVAL_RECALL_K": ("eval", "recall_k", int),
+    "API_REQUIRE_IDENTITY": ("api", "require_identity", lambda v: v.lower() not in ("0", "false", "no")),
 }
 
 

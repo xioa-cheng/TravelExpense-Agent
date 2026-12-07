@@ -26,6 +26,7 @@ from langgraph.types import Command
 from app.graph.build import build_graph
 from app.llm.llm_client import LLMClient
 from app.rag.rag_service import RagService
+from app.timeutil import to_utc_naive
 
 # 每笔案例：金额(分)、项目、是否超标、备注、N6 批准时刻
 CASES = {
@@ -55,7 +56,9 @@ def decide(node: str, role: str, case_id: str, at: str) -> dict:
     if node == "N6":
         if "顾明岚" in role:
             return {"action": "approved"}
-        return {"action": "approved", "fields": {"at": datetime.fromisoformat(at)}}  # at 必须是 datetime
+        # 时间契约同 HTTP：state 里的时间是 UTC，脚本喂的 at 是本地墙钟，先换算
+        return {"action": "approved",
+                "fields": {"at": to_utc_naive(datetime.fromisoformat(at))}}
     if node == "N8":
         return {"action": "paid", "fields": {"receipt": "R-001"}}
     raise AssertionError(f"未知人工卡点: {node}/{role}")

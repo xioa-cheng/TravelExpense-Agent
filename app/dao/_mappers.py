@@ -87,7 +87,9 @@ def pending_issue_to_domain(row: PendingIssueRow) -> PendingIssueRecord:
 def human_decision_to_domain(row: HumanDecisionRow) -> HumanDecisionRecord:
     return HumanDecisionRecord(
         case_id=row.case_id, node=row.node, role=row.role, question=row.question,
-        decision=row.decision or {}, ai_summary=row.ai_summary or {}, created_at=row.created_at,
+        decision=row.decision or {}, ai_summary=row.ai_summary or {},
+        ask_id=row.ask_id or "", actor_id=row.actor_id or "",
+        created_at=row.created_at,
     )
 
 

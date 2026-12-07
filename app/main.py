@@ -23,7 +23,8 @@ else:
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from app.api.cases import router as cases_router
 from app.api.decisions import router as decisions_router
@@ -35,6 +36,7 @@ from app.config import get_section, resolve_path
 from app.db.check_store import init_check_db
 from app.db.checkpoint import checkpointer
 from app.db.session import init_db
+from app.errors import AppError
 from app.graph.build import build_graph
 from app.llm.llm_client import LLMClient, close_shared_clients
 from app.rag.rag_service import RagService
@@ -69,6 +71,12 @@ app = FastAPI(title="差旅报销编排演示（LangGraph）", lifespan=lifespan
 app.include_router(cases_router)
 app.include_router(decisions_router)
 app.include_router(check_router)
+
+
+@app.exception_handler(AppError)
+async def handle_app_error(_request: Request, exc: AppError):
+    """领域错误 → HTTP：状态码与 code 只在这一处映射，路由层不写业务分支。"""
+    return JSONResponse(status_code=exc.status, content=exc.body)
 
 
 @app.get("/health")

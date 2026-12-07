@@ -3,18 +3,27 @@
 
 不写 SQL、不判断流程分支、不写节点逻辑；事务边界在 Service。
 thread_id = case_id，checkpointer 由 LangGraph 自管。
+
+建单幂等三层：
+① 先查（客户端指定单号且已存在 → 409，给友好提示）
+② 唯一约束（并发下真正兜底的那道门）
+③ 撞号重取（自动取号连续冲突时换下一个号，重试 3 次）
 """
 
 from __future__ import annotations
 
 from langgraph.graph.state import CompiledStateGraph
+from sqlalchemy.exc import IntegrityError
 
 from app.dao.case_dao import SqlCaseDAO
 from app.dao.event_dao import SqlEventDAO
 from app.dao.interfaces import CaseDAO, EventDAO
 from app.db.session import session_scope
-from app.models.case import CaseRecord, CaseResponse, EventRecord, PendingView, SubmitRequest
+from app.errors import DuplicateCase, IdAllocationFailed
 from app.graph.state import NODE_STATUS
+from app.models.case import CaseRecord, CaseResponse, EventRecord, PendingView, SubmitRequest
+from app.models.scope import Viewer
+from app.timeutil import iso_local
 
 
 class CaseService:
@@ -32,19 +41,12 @@ class CaseService:
     def config(case_id: str) -> dict:
         return {"configurable": {"thread_id": case_id}}
 
-    def submit(self, req: SubmitRequest) -> CaseResponse:
+    def submit(self, req: SubmitRequest, actor: Viewer) -> CaseResponse:
         """建单 → 组装图输入 → invoke → 落库 → 返回 pending/结果。"""
-        case_id = req.case_id if hasattr(req, "case_id") and req.case_id else self._next_id()
-        case = CaseRecord(
-            case_id=case_id,
-            employee_id=req.employee_id,
-            trip_task=req.trip_task,
-            trip_location=req.trip_location,
-            trip_time=req.trip_time,
-            estimated_cost_cents=req.estimated_cost_cents,
-            submitted_materials=req.submitted_materials,
-            status="申报",
-        )
+        if req.case_id and self._exists(req.case_id):
+            raise DuplicateCase(f"单据 {req.case_id} 已存在", case_id=req.case_id)
+
+        case_id = self._create_case(req, actor)
 
         # 组装图输入（Service 读 DAO/请求 → 领域对象，不把 ORM 实体传给图）
         initial_state = {
@@ -58,16 +60,6 @@ class CaseService:
             "amount_cents": req.amount_cents,
             "trace": ["START"],
         }
-
-        # ① 先建单落库 → ② 再启动图（不碰 DB、不持事务）→ ③ 写图输出
-        with session_scope() as session:
-            case_dao = self.CaseDAO(session)
-            event_dao = self.EventDAO(session)
-            case_dao.create(case)
-            event_dao.append(EventRecord(
-                case_id=case_id, event_type="CASE_CREATED", actor_role="员工",
-                payload={"estimated_cost_cents": req.estimated_cost_cents},
-            ))
 
         result = self.graph.invoke(initial_state, self.config(case_id))
         self._persist(case_id, result)
@@ -83,7 +75,46 @@ class CaseService:
                 current_pending_role=case.current_pending_role,
                 calculated_cents=case.calculated_cents,
                 approved_amount_cents=case.approved_amount_cents,
+                approval_timestamp=iso_local(case.approval_timestamp),
+                employee_id=case.employee_id,
+                tentative_project=case.tentative_project or "",
+                project_allocation=dict(case.project_allocation or {}),
             )
+
+    # ------------------------------------------------------------------
+    # 内部
+    # ------------------------------------------------------------------
+    def _exists(self, case_id: str) -> bool:
+        with session_scope() as session:
+            return self.CaseDAO(session).get(case_id) is not None
+
+    def _create_case(self, req: SubmitRequest, actor: Viewer) -> str:
+        """建单落库；自动取号撞主键时换号重试，客户端指定单号撞了就是 409。"""
+        for _ in range(3):
+            case_id = req.case_id or self._next_id()
+            case = CaseRecord(
+                case_id=case_id,
+                employee_id=req.employee_id or actor.employee_id,
+                trip_task=req.trip_task,
+                trip_location=req.trip_location,
+                trip_time=req.trip_time,
+                estimated_cost_cents=req.estimated_cost_cents,
+                submitted_materials=req.submitted_materials,
+                status="申报",
+            )
+            try:
+                with session_scope() as session:
+                    self.CaseDAO(session).create(case)
+                    self.EventDAO(session).append(EventRecord(
+                        case_id=case_id, event_type="CASE_CREATED", actor_role="员工",
+                        actor_id=actor.employee_id,
+                        payload={"estimated_cost_cents": req.estimated_cost_cents},
+                    ))
+                return case_id
+            except IntegrityError:
+                if req.case_id:
+                    raise DuplicateCase(f"单据 {req.case_id} 已存在", case_id=req.case_id) from None
+        raise IdAllocationFailed("自动取号连续冲突，请稍后重试")
 
     def _persist(self, case_id: str, result: dict) -> None:
         """把图输出写回 DAO（Service 落库，图不碰 DB）。"""
@@ -140,6 +171,7 @@ class CaseService:
             current_pending_role=current_role,
             calculated_cents=result.get("calculated_cents"),
             approved_amount_cents=result.get("approved_amount_cents"),
+            approval_timestamp=iso_local(result.get("approval_timestamp")),
             result={"trace": result.get("trace", []), "status": status}
             if not pending and status in ("已付款", "已批准待付款", "暂停") else None,
         )

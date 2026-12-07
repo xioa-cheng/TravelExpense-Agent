@@ -18,10 +18,22 @@ class SqlHumanDecisionDAO(HumanDecisionDAOInterface):
 
     def append(self, record: HumanDecisionRecord) -> None:
         self.session.add(HumanDecisionRow(
-            case_id=record.case_id, node=record.node, role=record.role, question=record.question,
+            case_id=record.case_id, node=record.node, role=record.role,
+            question=record.question,
             decision=record.decision, ai_summary=record.ai_summary,
+            ask_id=record.ask_id, actor_id=record.actor_id,
         ))
         self.session.flush()
+
+    def get_by_ask(self, case_id: str, ask_id: str) -> HumanDecisionRecord | None:
+        """按提问票据取那一条答案；没有返回 None（该提问尚未作答）。"""
+        row = self.session.execute(
+            select(HumanDecisionRow).where(
+                HumanDecisionRow.case_id == case_id,
+                HumanDecisionRow.ask_id == ask_id,
+            )
+        ).scalars().first()
+        return human_decision_to_domain(row) if row else None
 
     def list_by_case(self, case_id: str) -> list[HumanDecisionRecord]:
         rows = self.session.execute(

@@ -12,14 +12,20 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, DateTime, create_engine, event, func, text
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, DateTime, UniqueConstraint, create_engine, event, func, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from app.db.config import DATABASE_URL
 
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} if IS_SQLITE else {})
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+# timeout：并发建单时后到的事务先等锁，而不是立刻 "database is locked"。
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False, "timeout": 15} if IS_SQLITE else {},
+)
+# expire_on_commit=False：commit 之后仍可读已在内存里的属性，
+# 避免"出了 session 就被判 DetachedInstanceError"这类与业务无关的炸点。
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 if IS_SQLITE:
     @event.listens_for(engine, "connect")
@@ -48,7 +54,7 @@ class CaseRow(Base):
     estimated_cost_cents: Mapped[int] = mapped_column(Integer, default=0)
     tentative_project: Mapped[str | None] = mapped_column(String, nullable=True)
     trip_approved: Mapped[bool] = mapped_column(Boolean, default=False)
-    submitted_materials: Mapped[dict] = mapped_column(JSON, default=list)
+    submitted_materials: Mapped[list] = mapped_column(JSON, default=list)
     precheck_decision: Mapped[str] = mapped_column(String, default="")
     project_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     project_allocation: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -118,6 +124,10 @@ class PendingIssueRow(Base):
 # ---------------------------------------------------------------------------
 class HumanDecisionRow(Base):
     __tablename__ = "human_decision"
+    # 一次提问只能有一份答案。票据由服务端从 checkpointer 的 step 推导，
+    # 所以唯一键落在 (case_id, ask_id) 而不是 (case_id, node)——
+    # N4 联合项目会在同一节点上对 P101/P102 各问一次，那是两次不同的提问。
+    __table_args__ = (UniqueConstraint("case_id", "ask_id", name="ux_human_decision_ask"),)
 
     decision_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     case_id: Mapped[str] = mapped_column(ForeignKey("reimbursement_case.case_id"), index=True)
@@ -126,6 +136,8 @@ class HumanDecisionRow(Base):
     question: Mapped[str] = mapped_column(Text)
     decision: Mapped[dict] = mapped_column(JSON, default=dict)
     ai_summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    ask_id: Mapped[str] = mapped_column(String, default="")
+    actor_id: Mapped[str] = mapped_column(String, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -182,6 +194,19 @@ def init_db() -> None:
                 conn.execute(text(
                     f"CREATE INDEX IF NOT EXISTS {name} ON {table} (case_id)"
                 ))
+            # 主链路实际用到的查询形态：按状态列单、按员工列单、按节点取最新决定
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_case_status_updated "
+                "ON reimbursement_case (status, updated_at)"
+            ))
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_case_employee "
+                "ON reimbursement_case (employee_id)"
+            ))
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_human_decision_node "
+                "ON human_decision (case_id, node)"
+            ))
 
 
 @contextmanager

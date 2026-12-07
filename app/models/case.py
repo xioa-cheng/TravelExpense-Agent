@@ -42,6 +42,11 @@ class CaseResponse(BaseModel):
     current_pending_role: str = ""
     calculated_cents: int | None = None
     approved_amount_cents: int | None = None
+    approval_timestamp: str = ""      # 本地时区 ISO（+08:00），库内存 UTC
+    # 数据范围判定要用的三个字段：没有它们，路由层无法在不重查库的前提下判越权
+    employee_id: str = ""
+    tentative_project: str = ""
+    project_allocation: dict[str, str] = Field(default_factory=dict)
     result: dict[str, Any] | None = None
 
 

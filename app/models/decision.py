@@ -26,6 +26,8 @@ class HumanDecisionRecord:
     question: str
     decision: dict[str, Any] = field(default_factory=dict)
     ai_summary: dict[str, Any] = field(default_factory=dict)
+    ask_id: str = ""          # 提问票据：同一次提问的幂等键
+    actor_id: str = ""        # 真实操作人工号（来自请求头，不是请求体）
     created_at: datetime | None = None
 
 

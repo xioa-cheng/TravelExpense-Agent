@@ -51,6 +51,11 @@ eval:
   trials: 2                             # 每个 task 重复次数
   recall_k: 5                           # Recall@k 的 k
 
+api:                                    # 主链路 HTTP 边界
+  require_identity: true                # true：建单/提交决定必须带 X-Employee-Id
+                                        # 用 API_REQUIRE_IDENTITY=false 可临时放开（只记录不拦）
+  timezone: Asia/Shanghai               # 库内存 UTC，出站按此时区加偏移
+
 check:                                  # 只读核对客服（app/check），旁路，不写业务库
   db: cs.db                             # 独立库：evidence / trace / session
   checkpoint_db: checkpoint_check.db    # 图工作记忆，thread_id = run_id

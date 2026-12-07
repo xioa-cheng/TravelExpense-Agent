@@ -17,21 +17,9 @@ from app.check.session import SessionBusy
 from app.check.tools import TOOL_SPECS
 from app.db.config import DATABASE_URL
 from app.db.readonly import readonly_url
-from app.models.scope import Viewer
+from app.models.scope import Viewer, normalize_role
 
 router = APIRouter(prefix="/check", tags=["check"])
-
-
-# HTTP 头只能放 ASCII，所以对外用英文角色码，内部仍用中文角色名判断数据范围
-ROLE_ALIASES = {
-    "employee": "员工",
-    "auditor": "财务审核员",
-    "finance": "财务审核员",
-    "audit": "内审",
-    "cashier": "出纳",
-    "project_owner": "项目负责人",
-    "dept_owner": "部门负责人",
-}
 
 
 class AskRequest(BaseModel):
@@ -45,7 +33,7 @@ def viewer_from_headers(
     x_employee_id: str = Header(default=""),
     x_projects: str = Header(default=""),
 ) -> Viewer:
-    role = ROLE_ALIASES.get((x_role or "").strip().lower(), x_role or "")
+    role = normalize_role(x_role)
     if not role:
         raise HTTPException(status_code=400, detail="X-Role 不能为空")
     projects = tuple(p.strip() for p in x_projects.split(",") if p.strip())

@@ -53,6 +53,32 @@ evaluation/     load → trial → grade → aggregate 四段式评测
 scripts/        check_config、indexer 建索引、try_graph / try_rag 单点调试
 ```
 
+## 主链路 HTTP 边界（`/cases`）
+
+三条规则，都在服务层，节点代码不参与：
+
+| 边界 | 规则 | 违反时 |
+|---|---|---|
+| 状态 | 提交的 `node` 必须等于 checkpointer 里当前挂起的节点 | 409 `state_conflict`，响应带 `expected.node` |
+| 岗位 | `role` 必须是当前该作答的岗位（容忍 `项目负责人(P101)` 写法） | 403 `role_mismatch` |
+| 幂等 | 每次提问一张票 `ask_id = 节点@步数#岗位`，唯一索引在 `(case_id, ask_id)` | 同答案重发 = 继续 resume；不同答案 = 409 `already_answered` |
+
+身份走请求头 `X-Employee-Id`（必填，缺失 401），`X-Role`（看数据范围），`X-Projects`。
+查单失败统一 404：不区分"不存在"和"无权"，否则等于提供一个探单接口。
+
+时间约定：**库里一律 UTC，出站一律带 `+08:00`**（`app/timeutil.py`）。
+请求里的时间按本地墙钟理解，入库前转 UTC；按墙钟判断的规则（N7 的 13:00 截单）在节点内换回本地再比。
+
+```bash
+curl -s localhost:8000/cases -H 'Content-Type: application/json' \
+  -H 'X-Employee-Id: E1001' -H 'X-Role: employee' \
+  -d '{"employee_id":"E1001","trip_task":"客户现场","trip_location":"太原",
+       "trip_time":"2026-12-08","estimated_cost_cents":56000,"amount_cents":56000}'
+
+python scripts/migrate_20261207.py     # 老库升级：补 ask_id/actor_id + 唯一索引（幂等）
+python scripts/verify_mainchain_fix.py # 26 项 HTTP 验收，跑完自动清理
+```
+
 ## 只读核对客服（`/check`）
 
 员工问一句话，返回一张单的状态、卡点、金额与核查发现。**只查不改**：没有写工具，

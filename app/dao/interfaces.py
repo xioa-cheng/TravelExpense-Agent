@@ -70,6 +70,10 @@ class HumanDecisionDAO(ABC):
     def append(self, record: HumanDecisionRecord) -> None: ...
 
     @abstractmethod
+    def get_by_ask(self, case_id: str, ask_id: str) -> HumanDecisionRecord | None:
+        """按提问票据查已有答案，用于幂等判定。"""
+
+    @abstractmethod
     def list_by_case(self, case_id: str) -> list[HumanDecisionRecord]: ...
 
 
