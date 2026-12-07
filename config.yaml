@@ -50,3 +50,14 @@ index:                                  # ⚠️ 改这一段必须 --rebuild
 eval:
   trials: 2                             # 每个 task 重复次数
   recall_k: 5                           # Recall@k 的 k
+
+check:                                  # 只读核对客服（app/check），旁路，不写业务库
+  db: cs.db                             # 独立库：evidence / trace / session
+  checkpoint_db: checkpoint_check.db    # 图工作记忆，thread_id = run_id
+  policy_final_k: 3                     # 制度问答返回条款片段数
+  budget:                               # 每轮 run 的硬预算，进 State 不进全局
+    replan: 2                           # 重规划轮数
+    tool_calls: 12                      # 单轮工具调用总数
+    retry: 2                            # 单工具瞬时错误重试次数
+    cases: 5                            # 单轮最多核几张单
+    llm_calls: 6                        # 单轮 LLM 调用次数（归零后走纯代码路径）

@@ -34,20 +34,60 @@ N1 出差申请 → N2 提交 → N3 财务预检 → N4 项目确认 → N5 财
 RAG 制度检索：向量桶 + BM25 → RRF 融合 → 规则 rerank
 ```
 
+旁路（只读，不进业务图）：`POST /check/ask` 只读核对客服，见下文。
+
 ## 目录
 
 ```
 app/
 ├─ api/         cases / decisions 两组路由
 ├─ graph/       LangGraph 编排：build.py 建图，nodes/ 下 N1–N8，tools/ 下工具注册表
+├─ check/       只读核对客服：七节点单图 + 5 个只读工具 + 只读网关（不 import graph）
 ├─ rag/         切块、向量桶、BM25、RRF 融合、规则 rerank
 ├─ dao/         数据访问，SQL 只在这里出现
 ├─ models/      单据、事件、决策、角色与数据范围（scope.py）
-├─ db/          session（七张业务表）、checkpoint（SqliteSaver）
+├─ db/          session（七张业务表）、checkpoint、readonly（mode=ro）、check_store（cs.db）
 ├─ llm/         LLM 客户端，chat / chat_with_tools / chat_json
 └─ services/    单据状态机、决策落库
 evaluation/     load → trial → grade → aggregate 四段式评测
 scripts/        check_config、indexer 建索引、try_graph / try_rag 单点调试
+```
+
+## 只读核对客服（`/check`）
+
+员工问一句话，返回一张单的状态、卡点、金额与核查发现。**只查不改**：没有写工具，
+业务库以 `mode=ro` 打开，写操作在驱动层报错。
+
+图是七个节点，只有一个出口：
+
+```
+Understand → Planner → Validator → Act → Observer → Answer → Audit
+     │            ↑___________|         |___________↑
+     └─(缺单号)→ 追问并结束本轮          (need_replan 回 Planner)
+```
+
+- **谁做决定**：模型只做意图理解、计划草案、制度检索问句改写、结果叙述。单号只来自
+  用户原话的正则或上一轮已确认实体，`Validator` 用登录态过滤可见性，模型不参与。
+- **预算在 State 里**：`replan 2 / tool_calls 12 / retry 2 / cases 5 / llm 6`，
+  归零就用已有结果收尾，不会无限重试。
+- **事实与叙述分开**：金额、状态、单号、条款号由 `render.py` 生成，模型只写 2-4 句解释，
+  事实清单原样附在后面。模型改不动数字，因为它在结构上拿不到写入权。
+- **查不到 ≠ 没问题**：附件表至今 0 行，所以 `check_rules` 会明确输出"票据级核查未核查"，
+  绝不写"未发现重复票据"。
+
+只读四层防线：工具启动断言（AST 扫写方法/越界 import）→ 工具拿不到 `Session` →
+网关里 `scope_for(viewer).allows(case)` → 驱动层 `mode=ro`。
+
+身份走请求头（ASCII 角色码）：`X-Role: employee|auditor|audit|cashier|project_owner|dept_owner`，
+`X-Employee-Id`、`X-Projects`（逗号分隔）。没有角色时范围为空，查不到任何单，但制度问答仍可用。
+
+```bash
+curl -s localhost:8000/check/ask -H 'Content-Type: application/json' \
+  -H 'X-Role: auditor' -H 'X-Employee-Id: E900' \
+  -d '{"question":"C001 现在到哪一步了？"}'
+
+python -m app.check.selftest                 # stub 模型，17 项
+python -m app.check.selftest --model llm     # 真模型跑同一套问句集
 ```
 
 ## 快速开始
@@ -98,5 +138,8 @@ python -m evaluation.run_ramp_up       # 爬坡集
 | 语义召回弱 | 索引是离线 hash 桶（128 维），同义改写问法召回不准 | 换 bge-m3 之类的 embedding，`index.model_id` 段改完必须 `--rebuild` |
 | 并发写受限 | 单机 SQLite，写密集会抢锁 | 换 PostgreSQL，`DATABASE_URL` 已经支持，SQL 不用改 |
 | 无真实组织架构 | 身份与数据范围是本地模拟（`models/scope.py`） | 接 SSO，`scope_for()` 的签名可保持不变 |
+| 客服会话锁是进程内的 | 单副本可用，多副本同一会话可能并发 | 换 Redis `SET NX EX`，只改 `app/check/session.py` 一个装配点 |
+| 客服只能读判定结果 | N3 的三项判定从未落业务表，`check_rules` 解析的是 `human_decision.ai_summary` 历史文本；`case_attachment` 为空表 | 让 N3 把判定写进结构化列 + 开始写附件，两项核查才能实时复核 |
+| 制度无城市/职级元数据 | 索引只按 `doc_type` 过滤，`chunk` 没有 city/grade/version | 补字段并全量 rebuild，才能做"按城市职级过滤" |
 
 另：`config.yaml` 里 `index` 段改动后必须重建索引，否则向量维度与现有索引不一致，检索会静默失效——这一条写 `scripts/check_config.py` 里做启动校验。

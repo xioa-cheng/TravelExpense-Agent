@@ -19,3 +19,8 @@ def get_case_service() -> CaseService:
 def get_decision_service() -> DecisionService:
     from app.main import decision_service
     return decision_service
+
+
+def get_check_service():
+    from app.main import check_service
+    return check_service

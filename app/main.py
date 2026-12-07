@@ -27,6 +27,12 @@ from fastapi import FastAPI
 
 from app.api.cases import router as cases_router
 from app.api.decisions import router as decisions_router
+from app.check.api import router as check_router
+from app.check.build import build_check_graph, make_checkpointer
+from app.check.service import CheckService
+from app.check.session import SqliteSessionStore
+from app.config import get_section, resolve_path
+from app.db.check_store import init_check_db
 from app.db.checkpoint import checkpointer
 from app.db.session import init_db
 from app.graph.build import build_graph
@@ -41,10 +47,19 @@ graph = build_graph(rag_service, llm_client, checkpointer)
 case_service = CaseService(graph)
 decision_service = DecisionService(graph)
 
+# 只读核对客服：独立库、独立 checkpointer、独立图。主链路不引用它。
+check_graph = build_check_graph(
+    llm_client,
+    rag_service,
+    make_checkpointer(resolve_path(get_section("check")["checkpoint_db"])),
+)
+check_service = CheckService(graph=check_graph, store=SqliteSessionStore())
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    init_check_db()
     yield
     # 进程退出时收掉共享连接池，避免连接悬挂
     close_shared_clients()
@@ -53,6 +68,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="差旅报销编排演示（LangGraph）", lifespan=lifespan)
 app.include_router(cases_router)
 app.include_router(decisions_router)
+app.include_router(check_router)
 
 
 @app.get("/health")
