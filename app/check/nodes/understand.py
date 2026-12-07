@@ -26,11 +26,22 @@ CLARIFY = {
 }
 
 
+def _prev_conclusion(text: str) -> str:
+    """上一轮若是追问话术，就别当"结论"塞回上下文——它没有可衔接的信息。"""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    if any(text.startswith(m[:6]) for m in CLARIFY.values()):
+        return ""
+    return text
+
+
 def make_understand(model: Any) -> Callable[[dict], dict]:
     def understand(state: dict) -> dict:
         question = state.get("question", "")
         session = state.get("session") or {}
         prev = list((session.get("entities") or {}).get("case_nos") or [])
+        last_answer = _prev_conclusion(session.get("last_answer") or "")
 
         case_nos = extract_case_nos(question)
         # 指代消解：没有单号但说"这单/那张"，只回退到上次确认过的单号，不猜新的
@@ -47,7 +58,13 @@ def make_understand(model: Any) -> Callable[[dict], dict]:
             if ok and model is not None:
                 try:
                     draft = model.chat_json(
-                        ctx_understand(question, session.get("turns") or [], session.get("entities") or {})
+                        ctx_understand(
+                            question,
+                            session.get("turns") or [],
+                            session.get("entities") or {},
+                            last_answer,
+                            session.get("prev_clauses") or [],
+                        )
                     )
                     guess = str(draft.get("intent") or "")
                     if guess in VALID_INTENTS:

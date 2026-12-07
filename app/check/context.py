@@ -18,6 +18,12 @@ import json
 from app.check.tools import catalog
 
 BUDGETS = {"understand": 1200, "plan": 1600, "answer": 2400}
+QUESTION_CHARS = 160          # 问题段长度上限（汉字）。单号由代码正则另抽，不靠这段文本
+
+
+def _clip(text: str, limit: int) -> str:
+    text = (text or "").strip()
+    return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
 
 
 def fit(text: str, budget: int) -> str:
@@ -43,18 +49,34 @@ UNDERSTAND_SYSTEM = """[TASK:INTENT] 你在做差旅报销只读客服的意图�
 禁止输出任何单据编号：单号只能由用户原话里的字母数字编码得来，你不需要猜。"""
 
 
-def ctx_understand(question: str, turns: list[dict], entities: dict) -> list[dict]:
-    history = []
-    for turn in turns[-3:]:
-        history.append(f"问：{turn.get('q', '')}")
-        history.append(f"答：{(turn.get('a', '') or '')[:120]}")
+def ctx_understand(
+    question: str,
+    turns: list[dict],
+    entities: dict,
+    last_answer: str = "",
+    prev_clauses: list[str] | None = None,
+) -> list[dict]:
+    """Understand 的上下文：问题 → 实体 → 上轮结论 → 条款号 → 最近对话。
+
+    分段限额，不靠外层整体截尾：整体截尾会先截掉排在后面的"本轮问题"，
+    而问题恰恰不能丢。对话放最后，超预算时先丢它（最老的对话先掉）。
+    """
     known = {k: v for k, v in (entities or {}).items() if v}
-    user = "\n".join([
+    lines = [
+        "【本轮问题】" + _clip(question, QUESTION_CHARS),
         "【已确认实体】" + (json.dumps(known, ensure_ascii=False) if known else "无"),
-        "【最近对话】" + ("\n".join(history) if history else "无"),
-        "【本轮问题】" + question,
-    ])
-    return _messages(UNDERSTAND_SYSTEM, user, BUDGETS["understand"])
+    ]
+    if last_answer:
+        lines.append("【上一轮结论｜只看指代，不得当作本轮事实】" + _clip(last_answer, 50))
+    if prev_clauses:
+        lines.append("【上轮引用条款】" + "、".join(prev_clauses[:5]))
+    history = []
+    for turn in (turns or [])[-2:]:
+        history.append("问：" + _clip(turn.get("q", ""), 30))
+        history.append("答：" + _clip(turn.get("a", ""), 30))
+    if history:
+        lines.append("【最近对话】\n" + "\n".join(history))
+    return _messages(UNDERSTAND_SYSTEM, "\n".join(lines), BUDGETS["understand"])
 
 
 PLAN_SYSTEM = """[TASK:PLAN] 你在给只读核查客服起草检索计划。只输出 JSON：

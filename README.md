@@ -104,6 +104,21 @@ Understand → Planner → Validator → Act → Observer → Answer → Audit
 只读四层防线：工具启动断言（AST 扫写方法/越界 import）→ 工具拿不到 `Session` →
 网关里 `scope_for(viewer).allows(case)` → 驱动层 `mode=ro`。
 
+三层记忆，边界按「任务 / 窗口 / 跨窗口」划：
+
+| 层 | 存哪 | 内容 | 谁读 |
+|---|---|---|---|
+| 工作记忆 | `CheckState`；checkpoint 按 `run_id` 落 `checkpoint_check.db` | 意图、实体、计划、各单据结果、evidence_id、预算（只减不增） | 七节点全程 |
+| 短期记忆 | `cs.db` 的 `cs_session`，键 `工号\|会话号` | 最近 6 轮问答、已确认单号、上轮结论、上轮条款号与 evidence_id | `ctx_understand` |
+| 长期 | 只有 `cs_evidence` / `cs_trace` 留痕，**无召回路径** | 工具返回原文、节点轨迹 | 审计与排查，不进 prompt |
+
+三条纪律：会话窗口属于人（换人同 `session_id` 读不到前一个人的记忆，无工号/账号不落记忆）；
+短期记忆有 TTL（`check.session_ttl_minutes`，默认 120 分钟）；单据、审批、发票永远以业务库
+为准，进记忆的只有摘要和引用编号。
+
+上下文不是"一份记忆"，而是每次调模型前临时拼的三个窄上下文：`ctx_understand` 1200B /
+`ctx_plan` 1600B / `ctx_answer` 2400B，各装各的。制度原文只进 `ctx_answer`。
+
 身份走请求头（ASCII 角色码）：`X-Role: employee|auditor|audit|cashier|project_owner|dept_owner`，
 `X-Employee-Id`、`X-Projects`（逗号分隔）。没有角色时范围为空，查不到任何单，但制度问答仍可用。
 
@@ -112,7 +127,7 @@ curl -s localhost:8000/check/ask -H 'Content-Type: application/json' \
   -H 'X-Role: auditor' -H 'X-Employee-Id: E900' \
   -d '{"question":"C001 现在到哪一步了？"}'
 
-python -m app.check.selftest                 # stub 模型，17 项
+python -m app.check.selftest                 # stub 模型，21 项
 python -m app.check.selftest --model llm     # 真模型跑同一套问句集
 ```
 
@@ -164,7 +179,7 @@ python -m evaluation.run_ramp_up       # 爬坡集
 | 语义召回弱 | 索引是离线 hash 桶（128 维），同义改写问法召回不准 | 换 bge-m3 之类的 embedding，`index.model_id` 段改完必须 `--rebuild` |
 | 并发写受限 | 单机 SQLite，写密集会抢锁 | 换 PostgreSQL，`DATABASE_URL` 已经支持，SQL 不用改 |
 | 无真实组织架构 | 身份与数据范围是本地模拟（`models/scope.py`） | 接 SSO，`scope_for()` 的签名可保持不变 |
-| 客服会话锁是进程内的 | 单副本可用，多副本同一会话可能并发 | 换 Redis `SET NX EX`，只改 `app/check/session.py` 一个装配点 |
+| 客服会话锁是进程内的 | 单副本可用，多副本同一会话可能并发 | 锁换 Redis `SET NX EX`、存储换 `RedisSessionStore`、装配改 `main.py`，共 3 处（约 40 行）；真正的前置条件是 checkpointer 换 Postgres，`SqliteSaver` 跨进程不能共享 |
 | 客服只能读判定结果 | N3 的三项判定从未落业务表，`check_rules` 解析的是 `human_decision.ai_summary` 历史文本；`case_attachment` 为空表 | 让 N3 把判定写进结构化列 + 开始写附件，两项核查才能实时复核 |
 | 制度无城市/职级元数据 | 索引只按 `doc_type` 过滤，`chunk` 没有 city/grade/version | 补字段并全量 rebuild，才能做"按城市职级过滤" |
 

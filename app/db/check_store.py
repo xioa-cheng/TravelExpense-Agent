@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS cs_session (
     turns       TEXT NOT NULL DEFAULT '[]',
     entities    TEXT NOT NULL DEFAULT '{}',
     last_answer TEXT DEFAULT '',
+    prev_clauses      TEXT NOT NULL DEFAULT '[]',
+    prev_evidence_ids TEXT NOT NULL DEFAULT '[]',
+    expires_at  TEXT DEFAULT '',
     updated_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 """

@@ -34,7 +34,7 @@ class CheckService:
         started = time.perf_counter()
 
         with session_lock(session_id):
-            memory = self.store.load(session_id)
+            memory = self.store.load(session_id, str(viewer.employee_id or viewer.user_id or ""))
             state = new_state(
                 run_id=run_id,
                 viewer={
@@ -79,6 +79,11 @@ class CheckService:
             entities["case_nos"] = confirmed[:2]
         turns = list(memory.get("turns") or [])
         turns.append({"q": question, "a": (final.get("answer_text") or "")[:400]})
+        # 只记引用编号，不记条款正文与工具原文：正文留在 evidence/知识库，按 id 取。
+        prev_clauses = [
+            c.get("clause_no", "") for c in (facts.get("policy") or []) if c.get("clause_no")
+        ][:5]
+        prev_evidence_ids = list((final.get("evidence_index") or {}).keys())[:8]
         self.store.save(
             session_id=session_id,
             viewer={
@@ -89,4 +94,6 @@ class CheckService:
             turns=turns,
             entities=entities,
             last_answer=(final.get("answer_text") or "")[:400],
+            prev_clauses=prev_clauses,
+            prev_evidence_ids=prev_evidence_ids,
         )

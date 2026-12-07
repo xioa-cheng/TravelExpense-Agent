@@ -4,9 +4,9 @@
     python -m app.check.selftest                # stub 模型，默认
     python -m app.check.selftest --model llm    # 真模型，验叙述与口吻
 
-验的是九件事：意图分类、单号抽取、越权/不存在同话术、对比、规则核查、
-制度问答、多轮指代、单轮单据上限、只读拦截。全部走真实业务库与真实
-LangGraph 图，不 mock 网关。
+验的是这些事：意图分类、单号抽取、越权/不存在同话术、对比、规则核查、
+制度问答、多轮指代、单轮单据上限、只读拦截、会话归属隔离、短期记忆 TTL、
+上轮引用落库。全部走真实业务库与真实 LangGraph 图，不 mock 网关。
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from sqlalchemy import text
 from app.check.build import build_check_graph, make_checkpointer
 from app.check.gateway import load_case
 from app.check.service import CheckService
-from app.check.session import SqliteSessionStore
+from app.check.session import SqliteSessionStore, session_key
 from app.config import get_section, resolve_path
 from app.db.check_store import connect, init_check_db
 from app.db.readonly import ro_session_scope
@@ -190,12 +190,48 @@ def main(argv: list[str] | None = None) -> int:
     try:
         ev = conn.execute("select count(*) from cs_evidence where run_id=?", (last["run_id"],)).fetchone()[0]
         tr = conn.execute("select count(*) from cs_trace where run_id=?", (last["run_id"],)).fetchone()[0]
-        se = conn.execute("select count(*) from cs_session where session_id=?", (last["session_id"],)).fetchone()[0]
+        se = conn.execute(
+            "select count(*) from cs_session where session_id=?",
+            (session_key(str(FULL.employee_id or FULL.user_id), last["session_id"]),),
+        ).fetchone()[0]
     finally:
         conn.close()
     checker.check("evidence 已落 cs.db", ev > 0, f"{ev} 条")
     checker.check("trace 已落 cs.db", tr > 0, f"{tr} 条")
     checker.check("会话已落 cs.db", se == 1, f"{se} 行")
+
+    # 12. 会话归属：同一 session_id 换个人来问，不继承前一个人的记忆
+    sid_own = f"S-selftest-own-{int(time.time() * 1000)}"
+    ask(f"{case_ids[0]} 到哪了？", session_id=sid_own)
+    other = Viewer(user_id="u-other", role="财务审核员", employee_id="E9977")
+    out = ask("那这单呢？", viewer=other, session_id=sid_own)
+    checker.check("换人不继承会话记忆", case_ids[0] not in out["answer"], out["answer"][:40])
+
+    # 13. TTL 对照：未过期能继承，过期后不能
+    out = ask("那这单呢？", session_id=sid_own)
+    checker.check("未过期 → 能继承", case_ids[0] in out["answer"], out["answer"][:40])
+
+    key = session_key(str(FULL.employee_id or FULL.user_id), sid_own)
+    conn = connect()
+    try:
+        row = conn.execute(
+            "select prev_evidence_ids, prev_clauses from cs_session where session_id=?", (key,)
+        ).fetchone()
+        conn.execute(
+            "update cs_session set expires_at=? where session_id=?", ("2000-01-01 00:00:00", key)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    out = ask("那这单呢？", session_id=sid_own)
+    checker.check("过期后 → 不继承", case_ids[0] not in out["answer"], out["answer"][:40])
+
+    # 14. 上轮引用只落编号：evidence_id 有值，条款正文不进会话
+    checker.check(
+        "上轮 evidence_id 已落会话",
+        bool(row and row["prev_evidence_ids"] not in ("", "[]")),
+        (row["prev_evidence_ids"] if row else "无行")[:40],
+    )
 
     avg = sum(tool_calls) / max(1, len(tool_calls))
     checker.check("平均工具调用 ≤5", avg <= 5, f"{avg:.1f} 次/轮")

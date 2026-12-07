@@ -60,6 +60,7 @@ check:                                  # 只读核对客服（app/check），�
   db: cs.db                             # 独立库：evidence / trace / session
   checkpoint_db: checkpoint_check.db    # 图工作记忆，thread_id = run_id
   policy_final_k: 3                     # 制度问答返回条款片段数
+  session_ttl_minutes: 120              # 短期记忆有效期，过期视为新会话（有消息就续期）
   budget:                               # 每轮 run 的硬预算，进 State 不进全局
     replan: 2                           # 重规划轮数
     tool_calls: 12                      # 单轮工具调用总数
