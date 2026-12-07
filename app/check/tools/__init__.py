@@ -18,9 +18,9 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
-from app.check.tools._base import ToolContext, ToolResult
+from app.check.tools._base import ToolResult
 from app.check.tools.cases import get_case, get_case_issues, get_case_timeline
 from app.check.tools.policy import search_policy
 from app.check.tools.rules import CHECK_IDS, check_rules
@@ -106,8 +106,6 @@ TOOL_SPECS: dict[str, ToolSpec] = {
 }
 
 TOOL_REGISTRY: dict[str, Callable[..., ToolResult]] = {name: spec.fn for name, spec in TOOL_SPECS.items()}
-
-CASE_TOOLS = {name for name, spec in TOOL_SPECS.items() if spec.needs_case}
 
 
 def catalog() -> str:

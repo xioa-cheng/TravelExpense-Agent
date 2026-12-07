@@ -4,18 +4,15 @@
 from __future__ import annotations
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 
+from app.dao._base import SessionDAO
 from app.dao._mappers import pending_issue_to_domain
 from app.dao.interfaces import PendingIssueDAO as PendingIssueDAOInterface
 from app.db.session import PendingIssueRow
 from app.models.case import PendingIssueRecord
 
 
-class SqlPendingIssueDAO(PendingIssueDAOInterface):
-    def __init__(self, session: Session):
-        self.session = session
-
+class SqlPendingIssueDAO(SessionDAO, PendingIssueDAOInterface):
     def append_many(self, case_id: str, items: list[PendingIssueRecord]) -> None:
         # 该单每次 resume 都重写当前未决事项快照：先清旧的再写新的（避免同一缺口重复累积）
         self.session.query(PendingIssueRow).where(PendingIssueRow.case_id == case_id).delete()

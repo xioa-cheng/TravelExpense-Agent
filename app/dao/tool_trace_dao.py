@@ -4,18 +4,15 @@
 from __future__ import annotations
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 
+from app.dao._base import SessionDAO
 from app.dao._mappers import tool_trace_to_domain
 from app.dao.interfaces import ToolTraceDAO as ToolTraceDAOInterface
 from app.db.session import ToolTraceRow
 from app.models.case import ToolTraceRecord
 
 
-class SqlToolTraceDAO(ToolTraceDAOInterface):
-    def __init__(self, session: Session):
-        self.session = session
-
+class SqlToolTraceDAO(SessionDAO, ToolTraceDAOInterface):
     def append_many(self, case_id: str, items: list[ToolTraceRecord]) -> None:
         self.session.query(ToolTraceRow).where(ToolTraceRow.case_id == case_id).delete()
         for item in items:

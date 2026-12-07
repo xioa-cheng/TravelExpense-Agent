@@ -8,7 +8,6 @@ thread_id = case_id 隔离。
 
 from __future__ import annotations
 
-import operator
 from datetime import datetime
 from typing import Annotated, Any, TypedDict
 

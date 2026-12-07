@@ -4,18 +4,15 @@
 from __future__ import annotations
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 
+from app.dao._base import SessionDAO
 from app.dao._mappers import human_decision_to_domain
 from app.dao.interfaces import HumanDecisionDAO as HumanDecisionDAOInterface
 from app.db.session import HumanDecisionRow
 from app.models.decision import HumanDecisionRecord
 
 
-class SqlHumanDecisionDAO(HumanDecisionDAOInterface):
-    def __init__(self, session: Session):
-        self.session = session
-
+class SqlHumanDecisionDAO(SessionDAO, HumanDecisionDAOInterface):
     def append(self, record: HumanDecisionRecord) -> None:
         self.session.add(HumanDecisionRow(
             case_id=record.case_id, node=record.node, role=record.role,

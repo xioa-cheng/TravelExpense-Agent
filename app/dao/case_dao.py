@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
 
+from app.dao._base import SessionDAO
 from app.dao._mappers import CASE_WRITABLE_FIELDS, case_to_domain
 from app.dao.interfaces import CaseDAO as CaseDAOInterface
 from app.db.session import CaseRow
@@ -13,10 +13,7 @@ from app.models.case import CaseRecord
 from app.models.scope import CaseScope
 
 
-class SqlCaseDAO(CaseDAOInterface):
-    def __init__(self, session: Session):
-        self.session = session
-
+class SqlCaseDAO(SessionDAO, CaseDAOInterface):
     def get(self, case_id: str) -> CaseRecord | None:
         row = self.session.get(CaseRow, case_id)
         return case_to_domain(row) if row else None

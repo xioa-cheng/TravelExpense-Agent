@@ -8,7 +8,6 @@ front-matter 缺字段、切分为空都报错，不静默跳过。
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from pathlib import Path
 
 import yaml

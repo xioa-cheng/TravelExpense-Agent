@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

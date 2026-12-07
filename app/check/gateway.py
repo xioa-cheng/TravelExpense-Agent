@@ -22,7 +22,7 @@ from sqlalchemy import text
 
 from app.dao._mappers import case_to_domain
 from app.db.readonly import ro_session_scope
-from app.db.session import CaseRow, EventRow, HumanDecisionRow, PendingIssueRow
+from app.db.session import CaseRow
 from app.models.case import CaseRecord
 from app.models.scope import Viewer, scope_for
 from app.timeutil import iso_local

@@ -4,18 +4,15 @@
 from __future__ import annotations
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 
+from app.dao._base import SessionDAO
 from app.dao._mappers import event_to_domain
 from app.dao.interfaces import EventDAO as EventDAOInterface
 from app.db.session import EventRow
 from app.models.case import EventRecord
 
 
-class SqlEventDAO(EventDAOInterface):
-    def __init__(self, session: Session):
-        self.session = session
-
+class SqlEventDAO(SessionDAO, EventDAOInterface):
     def append(self, event: EventRecord) -> None:
         self.session.add(EventRow(
             case_id=event.case_id, event_type=event.event_type, actor_role=event.actor_role,
