@@ -28,9 +28,6 @@ from fastapi import FastAPI
 from app.api.audit import router as audit_router
 from app.api.cases import router as cases_router
 from app.api.decisions import router as decisions_router
-from app.cs.api import router as cs_router
-from app.cs.service import CsService
-from app.cs.store.base import init_cs_db
 from app.db.checkpoint import checkpointer
 from app.db.session import init_db
 from app.graph.build import build_graph
@@ -46,28 +43,9 @@ case_service = CaseService(graph)
 decision_service = DecisionService(graph)
 
 
-def _cs_model():
-    """客服用的模型端口。CS_MODEL=stub 时用写死决策的假模型（仅演示/自测用）。
-
-    演示模式下开 echo_evidence：让答案复述真实工具结果而不是编一句话，
-    这样连不上模型时也能看出整条链路是真的通到了数据。
-    """
-    if os.getenv("CS_MODEL", "").lower() == "stub":
-        from app.cs.harness.stub_model import StubModel
-        return StubModel(echo_evidence=True)
-    return llm_client
-
-
-cs_service = CsService(model=_cs_model(), rag=rag_service)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    try:
-        init_cs_db()
-    except Exception as exc:      # 客服是旁路：它起不来不该拖垮报销主流程
-        print(f"[cs] 客服库初始化失败，客服接口将返回 503：{exc}")
     yield
     # 进程退出时收掉共享连接池，避免连接悬挂
     close_shared_clients()
@@ -78,9 +56,6 @@ app.include_router(cases_router)
 app.include_router(decisions_router)
 # 图之外的只读旁路：审计不写业务表、不进业务图的路由。
 app.include_router(audit_router)
-# 第二条旁路：客服只写自己的 cs.db，业务库只读。
-app.state.cs_service = cs_service
-app.include_router(cs_router)
 
 
 @app.get("/health")

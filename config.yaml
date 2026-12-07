@@ -50,10 +50,3 @@ index:                                  # ⚠️ 改这一段必须 --rebuild
 eval:
   trials: 2                             # 每个 task 重复次数
   recall_k: 5                           # Recall@k 的 k
-
-cs:                                     # 内部客服子系统（app/cs），旁路，不写业务库
-  redis_url: ""                         # 空=不用 Redis，会话锁回落 cs.session_lock 表
-                                        # 起法（Docker）：
-                                        #   docker run -d --name cs-redis -p 6379:6379 redis:7-alpine
-                                        # 然后 export CS_REDIS_URL=redis://127.0.0.1:6379/0
-  lock_ttl: 120                         # 会话锁 TTL（秒）。超过这么久还没结束本身就是故障
