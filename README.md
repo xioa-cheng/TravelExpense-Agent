@@ -1,6 +1,6 @@
 # 差旅报销自动化系统
 
-把差旅报销从「提交 → 等人看 → 退回 → 再提交」变成一条**有节点、有留痕、可审计**的流程：八个审批节点由 LangGraph 编排，财务预检环节用 RAG 查制度 + 手写 ReAct 循环核对材料，审计侧提供一条只读旁路做独立复核。
+把差旅报销从「提交 → 等人看 → 退回 → 再提交」变成一条**有节点、有留痕**的流程：八个审批节点由 LangGraph 编排，财务预检环节用 RAG 查制度 + 手写 ReAct 循环核对材料。
 
 演示项目，不接真实财务系统，数据为构造样本。
 
@@ -8,7 +8,7 @@
 
 ## 为什么这样设计
 
-企业报销卡在三件事上，三个设计决定都由此而来。
+企业报销卡在两件事上，两个设计决定都由此而来。
 
 ### 一、员工不知道单子卡在哪
 
@@ -18,22 +18,9 @@
 
 所以 N3 的必查项**由代码强制，不靠模型自觉**：
 
-- `check_missing` / `check_project` 写在必查清单里，漏调会被审计抓出来（`checks.py::check_c3`）
+- `check_missing` / `check_project` 写在必查清单里，漏调会被循环判成"没查完"、打回重查
 - 手写 ReAct 循环（`n3_precheck.py::run_agent`），不用 `create_agent`，因为要自己控制轮数上界、重复调用检测和兜底路径
 - **`FINISH` 与 `FAILED` 分开**：前者表示 Agent 判断证据够了，后者表示根本没判断完。两者混在一起，模型挂了也会产出一份看起来正常的摘要
-
-### 三、审计查不清当时依据什么
-
-所以审计**不进业务图、不写业务表**，只读快照跑纯函数：
-
-```python
-# 同一份 facts 跑两次，输出逐字相同  —— checks.py 文件头的设计约束
-def check_c2(facts):
-    cited = set(CLAUSE_RE.findall(t["basis"]))   # 解释里引用的条款
-    ghost = cited - pool                          # 不在检索命中池内的
-```
-
-八项检查（重复留痕、事件命名、金额自洽、回执完整性、条款对账、必查覆盖、职务分离、行为集中度）全部是 `(facts) -> list[Finding]` 的纯函数，每条结论都带可回查的证据指针。
 
 ---
 
@@ -44,22 +31,19 @@ N1 出差申请 → N2 提交 → N3 财务预检 → N4 项目确认 → N5 财
                                     ↓（人工卡点 interrupt）
                              N6 审批 → N7 付款批次 → N8 付款
 
-旁路（只读，不进业务图）
-├─ /audit      审计复核：读快照 → 8 项纯函数检查 → 报告
-└─ RAG         制度检索：向量桶 + BM25 → RRF 融合 → 规则 rerank
+RAG 制度检索：向量桶 + BM25 → RRF 融合 → 规则 rerank
 ```
 
 ## 目录
 
 ```
 app/
-├─ api/         cases / decisions / audit 三组路由
+├─ api/         cases / decisions 两组路由
 ├─ graph/       LangGraph 编排：build.py 建图，nodes/ 下 N1–N8，tools/ 下工具注册表
-├─ audit/       loader 取快照 → checks 八项纯函数 → render 出报告
 ├─ rag/         切块、向量桶、BM25、RRF 融合、规则 rerank
 ├─ dao/         数据访问，SQL 只在这里出现
 ├─ models/      单据、事件、决策、角色与数据范围（scope.py）
-├─ db/          session（七张业务表）、checkpoint（SqliteSaver）、readonly（只读连接）
+├─ db/          session（七张业务表）、checkpoint（SqliteSaver）
 ├─ llm/         LLM 客户端，chat / chat_with_tools / chat_json
 └─ services/    单据状态机、决策落库
 evaluation/     load → trial → grade → aggregate 四段式评测

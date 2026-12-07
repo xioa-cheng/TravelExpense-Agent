@@ -25,7 +25,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api.audit import router as audit_router
 from app.api.cases import router as cases_router
 from app.api.decisions import router as decisions_router
 from app.db.checkpoint import checkpointer
@@ -54,8 +53,6 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="差旅报销编排演示（LangGraph）", lifespan=lifespan)
 app.include_router(cases_router)
 app.include_router(decisions_router)
-# 图之外的只读旁路：审计不写业务表、不进业务图的路由。
-app.include_router(audit_router)
 
 
 @app.get("/health")
