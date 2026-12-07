@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """工具注册表 + 启动断言。
 
-四条断言在 import 时执行，任何一条不过就直接起不来：
+五条断言在 import 时执行，任何一条不过就直接起不来：
 
 1. `TOOL_SPECS` 与 `TOOL_REGISTRY` 完全一致（改了一处忘另一处）；
 2. 每个工具声明 `reads_only=True`（没有写工具，也没有"假装是读的写工具"）；
 3. `app/check/tools/` 下没有 DAO 写方法名、没有 Session / sqlalchemy / DAO 导入；
-4. `app/check/` 全包不 import `app.graph`（两张图互不依赖）。
+4. `app/check/` 全包不 import `app.graph`（两张图互不依赖）；
+5. 规则核查的 check_id 全部落在 `R` 命名空间（与归档审计的 A1–E1 隔开）。
 
 第 3、4 条用 AST 扫，不用 grep：注释和字符串里出现这些词不该误报，
 而 `getattr(x, "update_status")` 这种写法也不该漏。
@@ -22,7 +23,7 @@ from typing import Any, Callable
 from app.check.tools._base import ToolContext, ToolResult
 from app.check.tools.cases import get_case, get_case_issues, get_case_timeline
 from app.check.tools.policy import search_policy
-from app.check.tools.rules import check_rules
+from app.check.tools.rules import CHECK_IDS, check_rules
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 CHECK_DIR = PACKAGE_DIR.parent
@@ -152,6 +153,11 @@ def assert_registry() -> None:
             raise RuntimeError(f"工具 {spec.name} 的 required 不在 params 里")
         if spec.needs_case and "case_no" not in spec.params:
             raise RuntimeError(f"工具 {spec.name} 需要单号但参数里没有 case_no")
+    if not all(k.startswith("R") for k in CHECK_IDS):
+        raise RuntimeError(
+            f"规则核查的编号必须落在 R 命名空间，当前为 {sorted(CHECK_IDS)}："
+            "A1–E1 已被归档的审计旁路占用，语义不同，混用会让同一份报告被读错"
+        )
     _assert_no_forbidden(PACKAGE_DIR, FORBIDDEN_CALLS, FORBIDDEN_IMPORTS_IN_TOOLS, "工具层只读断言")
     _assert_no_forbidden(CHECK_DIR, set(), FORBIDDEN_IMPORTS_IN_CHECK, "客服与主链路隔离断言")
 

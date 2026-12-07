@@ -23,6 +23,17 @@ from app.check.tools._base import ToolContext, ToolResult, unavailable
 # 只看这几行；其余（制度依据的长文本）不进 facts，避免把 600 字依据塞进答案
 _INTERESTING = ("缺件", "重复票据", "超标", "项目归属")
 
+# 编号空间：R1–R5 专属于"规则核查"。已归档的审计旁路用 A1–E1，两套含义完全不同
+# （审计 A1 = 同节点重复留痕，这里 R1 = 存在缺件）。混用会让同一份报告被读错，
+# 所以 `_finding` 拒绝未登记的编号，`tools/__init__.py` 在启动时再断言一次前缀。
+CHECK_IDS: dict[str, str] = {
+    "R1": "存在缺件",
+    "R2": "疑似重复票据",
+    "R3": "存在超标",
+    "R4": "项目承担待确认",
+    "R5": "金额尚未核定",
+}
+
 
 def _split_kv(text: str) -> dict[str, str]:
     out: dict[str, str] = {}
@@ -47,6 +58,8 @@ def _summary_text(block: dict) -> str:
 
 
 def _finding(check_id: str, severity: str, title: str, detail: str) -> dict:
+    if check_id not in CHECK_IDS:
+        raise ValueError(f"未登记的 check_id：{check_id}，必须先在 CHECK_IDS 里登记含义")
     return {"check_id": check_id, "severity": severity, "title": title, "detail": detail}
 
 
@@ -69,19 +82,19 @@ def check_rules(ctx: ToolContext, case_no: str) -> ToolResult:
 
         missing = parsed.get("缺件", "")
         if missing and missing not in ("无", "否", "没有"):
-            findings.append(_finding("A1", "P1", "存在缺件", missing))
+            findings.append(_finding("R1", "P1", "存在缺件", missing))
 
         dup = parsed.get("重复票据", "")
         if dup and dup not in ("无", "否", "没有"):
-            findings.append(_finding("A2", "P1", "疑似重复票据", dup))
+            findings.append(_finding("R2", "P1", "疑似重复票据", dup))
 
         over = parsed.get("超标", "")
         if over.startswith("是") or over in ("有", "超标"):
-            findings.append(_finding("B1", "P1", "存在超标", "N3 初检标记超标，需核减或走例外审批"))
+            findings.append(_finding("R3", "P1", "存在超标", "N3 初检标记超标，需核减或走例外审批"))
 
         project = parsed.get("项目归属", "")
         if "待" in project or "确认" in project:
-            findings.append(_finding("B2", "P2", "项目承担待确认", project))
+            findings.append(_finding("R4", "P2", "项目承担待确认", project))
 
     # 当前库能否复核：附件表是空的，这一点必须写进答案
     if data["attachment_count"] == 0:
@@ -92,7 +105,7 @@ def check_rules(ctx: ToolContext, case_no: str) -> ToolResult:
     # 金额链路：申报预估 vs 财务核定，只做"是否已核定"的陈述，不做自洽判断
     calc = data["amounts"]["calculated_cents"]
     if calc is None:
-        findings.append(_finding("C1", "P2", "金额尚未核定", "calculated_cents 为空，财务核定未完成"))
+        findings.append(_finding("R5", "P2", "金额尚未核定", "calculated_cents 为空，财务核定未完成"))
 
     if findings:
         summary = "；".join(f"[{f['severity']}] {f['title']}" for f in findings)
