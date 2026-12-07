@@ -58,13 +58,26 @@ async def ask(req: AskRequest, viewer: Viewer = Depends(viewer_from_headers),
 
 @router.get("/health")
 def health():
+    # 记忆后端状态：跑的是 Redis 还是在降级。这里不探测 Redis（health 不该引发
+    # 额外往返），只报熔断器已经观测到的结论。
+    memory: dict = {"stores": {}, "backend": "unknown"}
+    try:
+        from app.runtime import get_runtime
+
+        rt = get_runtime()
+        memory = {"backend": rt.memory_backend, **rt.check_service.describe_memory()}
+    except Exception as exc:                # 未就绪或装配异常：health 仍要能返回
+        memory = {"backend": "unavailable", "error": type(exc).__name__}
+
     return {
         "status": "ok",
         "tools": sorted(TOOL_SPECS),
         "business_db": {"url": DATABASE_URL, "readonly_url": readonly_url()},
+        "memory": memory,
         "notes": [
             "业务库以 mode=ro 打开，写操作在驱动层报错",
             "工具层不持有 Session，只有网关持有",
             "未知角色得到空数据范围，不是全库",
+            "Redis 不可用时短期记忆回落 cs.db，会话互斥退化为进程内",
         ],
     }

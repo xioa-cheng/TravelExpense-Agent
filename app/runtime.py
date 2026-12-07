@@ -10,21 +10,33 @@
 装配顺序是有依赖的：
     RagService（读离线索引，任何一步之前先失败最好）
       → LLMClient（无 key 直接抛，不降级）
+      → Redis（连不上只降级，不阻塞启动：客服是旁路功能）
       → 主链路 checkpointer + 图 + Service
       → 客服 checkpointer（独立库）+ 图 + Service
-关闭顺序相反：先关图（checkpointer），再关连接池。
+关闭顺序相反：先关图（checkpointer），再关 HTTP 连接池，最后关 Redis。
+
+Redis 的装配位置刻意在 Service 之前：`CheckService` 的 store 与 lock 是构造参数，
+换后端只影响这两行，业务代码（app/check/service.py）一个字不用改。
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
 from langgraph.graph.state import CompiledStateGraph
 
 from app.check.build import build_check_graph
+from app.check.redis_store import (
+    RedisBreaker,
+    RedisSessionLock,
+    RedisSessionStore,
+    aclose_redis,
+    connect_redis,
+)
 from app.check.service import CheckService
-from app.check.session import SqliteSessionStore
+from app.check.session import SqliteSessionStore, session_lock
 from app.config import get_section, resolve_path
 from app.db.checkpoint import aclose_checkpointer, make_checkpointer
 from app.db.config import CHECKPOINT_DB
@@ -34,6 +46,10 @@ from app.llm.llm_client import LLMClient, aclose_shared_clients
 from app.rag.rag_service import RagService
 from app.services.case_service import CaseService
 from app.services.decision_service import DecisionService
+
+_log = logging.getLogger(__name__)
+
+DEFAULT_SESSION_TTL_MINUTES = 120
 
 
 @dataclass
@@ -47,12 +63,72 @@ class Runtime:
     check_service: CheckService
     main_checkpointer: Any = None
     check_checkpointer: Any = None
+    redis: Any = None
+    memory_backend: str = "sqlite"
+
+
+def _redis_settings() -> dict:
+    try:
+        return dict(get_section("redis"))
+    except KeyError:                       # 老配置没有 redis 段：按"未配"处理
+        return {}
+
+
+def _session_ttl_seconds() -> int:
+    try:
+        minutes = int(get_section("check").get("session_ttl_minutes", DEFAULT_SESSION_TTL_MINUTES))
+    except (KeyError, TypeError, ValueError):
+        minutes = DEFAULT_SESSION_TTL_MINUTES
+    return max(60, minutes * 60)
+
+
+def _memory_backends(client, settings: dict) -> tuple[Any, Any, str]:
+    """选短期记忆后端。Redis 连不上就整套回落 SQLite，不混搭。
+
+    为什么"整套"而不是"存储用 Redis、锁用本地"：连不上 Redis 时，锁的远程
+    那一半本来也没有意义，混搭只会增加一条要解释的路径。
+    """
+    if client is None:
+        return SqliteSessionStore(), session_lock, "sqlite"
+
+    breaker = RedisBreaker(
+        threshold=int(settings.get("breaker_threshold", 3)),
+        cooldown=float(settings.get("breaker_cooldown", 10)),
+    )
+    prefix = str(settings.get("key_prefix", "cs:"))
+    ttl = _session_ttl_seconds()
+    store = RedisSessionStore(
+        client, fallback=SqliteSessionStore(), ttl_seconds=ttl, prefix=prefix, breaker=breaker
+    )
+    lock = RedisSessionLock(
+        client,
+        ttl_seconds=int(settings.get("lock_ttl_seconds", 120)),
+        prefix=prefix,
+        breaker=breaker,
+    )
+    return store, lock, "redis"
 
 
 async def build_runtime() -> Runtime:
     """在运行中的事件循环里装配全部组件。"""
     rag = RagService()
     llm = LLMClient()                      # 真模型，无 key 时明确报错，不降级成 mock
+
+    settings = _redis_settings()
+    redis_client = await connect_redis(
+        str(settings.get("url") or ""),
+        connect_timeout=float(settings.get("connect_timeout", 0.3)),
+        socket_timeout=float(settings.get("socket_timeout", 0.3)),
+    )
+    if settings.get("url") and redis_client is None:
+        # 配了却连不上：不阻塞启动，但必须让人看见，否则会以为记忆在 Redis 里
+        _log.error(
+            "Redis 配置为 %s 但连接失败，短期记忆与会话互斥降级为进程内 SQLite；"
+            "起服务：docker compose up -d redis",
+            settings.get("url"),
+        )
+
+    store, lock, backend = _memory_backends(redis_client, settings)
 
     main_checkpointer = await make_checkpointer(CHECKPOINT_DB)
     graph = build_graph(rag, llm, main_checkpointer)
@@ -70,19 +146,22 @@ async def build_runtime() -> Runtime:
         case_service=CaseService(graph),
         decision_service=DecisionService(graph),
         check_graph=check_graph,
-        check_service=CheckService(graph=check_graph, store=SqliteSessionStore()),
+        check_service=CheckService(graph=check_graph, store=store, lock=lock),
         main_checkpointer=main_checkpointer,
         check_checkpointer=check_checkpointer,
+        redis=redis_client,
+        memory_backend=backend,
     )
 
 
 async def aclose_runtime(runtime: Runtime | None) -> None:
-    """逆序释放：先关 checkpoint 连接，再关 HTTP 连接池。"""
+    """逆序释放：先关 checkpoint 连接，再关 HTTP 连接池与 Redis。"""
     if runtime is None:
         return
     await aclose_checkpointer(runtime.main_checkpointer)
     await aclose_checkpointer(runtime.check_checkpointer)
     await aclose_shared_clients()
+    await aclose_redis(runtime.redis)
 
 
 _runtime: Runtime | None = None

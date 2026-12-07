@@ -1,0 +1,43 @@
+# 本地依赖服务编排。目前只有一个 Redis：客服短期记忆与会话互斥。
+#
+#   docker compose up -d redis      # 起
+#   docker compose stop redis       # 停（应用会自动降级到 SQLite，不需要改代码）
+#   docker compose down             # 停并删容器（命名卷保留，会话不丢）
+#
+# 没有把它做成应用的一部分（应用仍在宿主机跑 uvicorn）：SQLite 与离线索引
+# 都挂在本地文件系统上，容器化应用会把"绑定挂载"变成额外复杂度，与本次目的无关。
+
+# 显式给项目名：目录名是中文（差旅报销项目实战），Compose 从目录名推导
+# project name 会失败（"project name must not be empty"），不写字就得每次带 -p。
+name: travel-expense-agent
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: reimburse-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"       # 只绑回环：本地开发用，不暴露到局域网
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"                       # AOF：容器重启后会话还在（短期记忆的价值在"接得上"）
+      - --appendfsync
+      - everysec                    # 最多丢 1 秒，换取不阻塞写
+      - --maxmemory
+      - "256mb"                     # 会话体积极小，256MB 是防呆上限
+      - --maxmemory-policy
+      - allkeys-lru                 # 撞上限时淘汰最久未用的会话，而不是写失败
+    # 不开 --save "":RDB 只在 fork 时抖一下,而 AOF 已覆盖持久化;
+    # 多一个命令行参数就多一个启动失败的可能,收益不值。
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+      start_period: 3s
+
+volumes:
+  redis-data:

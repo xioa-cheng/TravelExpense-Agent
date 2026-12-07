@@ -109,7 +109,7 @@ Understand → Planner → Validator → Act → Observer → Answer → Audit
 | 层 | 存哪 | 内容 | 谁读 |
 |---|---|---|---|
 | 工作记忆 | `CheckState`；checkpoint 按 `run_id` 落 `checkpoint_check.db` | 意图、实体、计划、各单据结果、evidence_id、预算（只减不增） | 七节点全程 |
-| 短期记忆 | `cs.db` 的 `cs_session`，键 `工号\|会话号` | 最近 6 轮问答、已确认单号、上轮结论、上轮条款号与 evidence_id | `ctx_understand` |
+| 短期记忆 | Redis `cs:sess:{工号\|会话号}`（热存）+ `cs.db` 的 `cs_session`（冷备，同键） | 最近 6 轮问答、已确认单号、上轮结论、上轮条款号与 evidence_id | `ctx_understand` |
 | 长期 | 只有 `cs_evidence` / `cs_trace` 留痕，**无召回路径** | 工具返回原文、节点轨迹 | 审计与排查，不进 prompt |
 
 三条纪律：会话窗口属于人（换人同 `session_id` 读不到前一个人的记忆，无工号/账号不落记忆）；
@@ -146,11 +146,22 @@ export DEEPSEEK_API_KEY=...      # 或 LLM_API_KEY
 export DATABASE_URL=sqlite:///reimbursement.db
 export CHECKPOINT_DB=checkpoint.db
 export LANGSMITH_API_KEY=...     # 可选，不配则跳过上报
+export REDIS_URL=redis://127.0.0.1:6379/0   # 可选，不配则短期记忆走 SQLite
 ```
+
+客服的短期记忆与会话互斥默认用 Redis，起一个容器：
+
+```bash
+docker compose up -d redis     # 只绑 127.0.0.1:6379，AOF 持久化
+```
+
+不起也能跑：连不上时自动降级到 `cs.db` + 进程内互斥，`/check/health` 会
+把 `memory.store.redis.state` 报成 `open`。所以这一步不是硬依赖。
 
 ```bash
 python scripts/check_config.py              # 配置自检
 python scripts/indexer/build_index.py --rebuild   # 建 RAG 索引（改过 index 段必须重建）
+python scripts/migrate_session_to_redis.py  # 首次切换前：把 cs.db 的有效会话灌进 Redis
 uvicorn app.main:app --reload
 python scripts/bench_async.py --n 8         # 并发验收：串行 vs 并发
 ```
@@ -181,13 +192,45 @@ python scripts/bench_async.py --n 8         # 并发验收：串行 vs 并发
 2. **客服 Act 并发执行工具**，并发度由 `check.act_concurrency` 控制（默认 4）。
    计划里的任务互不依赖，串行等于把彼此等待相加；结果按计划顺序合并，
    预算在合并阶段单线程扣减，所以轨迹仍然可复算。
-3. **会话互斥用"占位集合"而不是锁对象**。`threading.Lock` 的字典条目只增不减，
-   长跑进程里会随会话数无限增长；异步下同会话互斥只需"谁在用"，检查与占用
-   之间没有 await，天然原子。抢不到立刻 409，语义与改造前一致。
+3. **会话互斥是两层：本地占位 + Redis `SET NX EX`**。本地那层是"占位集合"而不是
+   锁对象——`threading.Lock` 的字典条目只增不减，长跑进程里会随会话数无限增长。
+   **顺序不能反**：先占本地，再抢 Redis。反过来会留下一个真实破口——A 持有
+   Redis 锁 → Redis 宕 → B 走降级路径拿到本地锁 → 同一会话两轮并发。先占本地
+   则"本进程内不并发"永远成立，Redis 挂掉失去的只有跨进程互斥。
+   抢不到立刻 409，语义与改造前一致。
 
 实测（`scripts/bench_async.py --n 8`，单机）：8 个并发问句合计 3.4s，
 串行合计 16.6s，**4.9×**；`GET /cases` 纯 DB 读 2.0×。同会话并发被正确
 挡成 `[200, 409, 409]`。
+
+## 短期记忆与 Redis
+
+三层记忆里，Redis 只管**短期记忆**（一个 Session 内的上下文）与**会话互斥**，
+不碰工作记忆（那是 LangGraph checkpoint）、也不碰长期数据（`cs_evidence`/`cs_trace`）。
+
+| 键 | 内容 | TTL |
+|---|---|---|
+| `cs:sess:{工号}\|{会话号}` | 最近 6 轮原文、已确认单号、上轮结论、上轮条款号与 evidence_id | `check.session_ttl_minutes`（120 分钟） |
+| `cs:lock:{工号}\|{会话号}` | 抢位 token（Lua 比对后才删） | `redis.lock_ttl_seconds`（120 秒）+ 运行中每 40 秒续租 |
+
+键里带工号是刻意的：同一个会话号在不同人手里是两个窗口，记忆与互斥都不该混。
+
+三个设计取舍：
+
+1. **双写，不是纯 Redis。** 每次保存先写 `cs.db`（必成路径）再写 Redis（尽力而为），
+   读路径 Redis 优先、miss 回源 SQLite。代价是一次额外的本地写（微秒级），换来的是
+   Redis 抖动窗口里记忆不丢：实测停掉容器期间写进 SQLite 的那一轮，Redis 恢复后
+   下一句仍然接得上。`cs_session` 表由此从"主存"降级为"冷备 + 可查"。
+2. **超时 0.3 秒 + 熔断。** redis-py 的 `socket_timeout` 缺省是 None（跟着 TCP 慢慢等）。
+   连续 3 次失败进冷却 10 秒，期间直接走降级路径，结束后只放一个探针。
+   实测：停掉 Redis 后前 3 次读各 ~315ms，第 4 次 6ms（熔断生效），
+   降级期间提问仍 200。
+3. **锁要续租。** 一次 run 可能跑几十秒，固定 TTL 会让锁中途失效。持有期间每 1/3 TTL
+   续一次，进程崩了才靠完整 TTL 自动解锁。
+
+**这不等于"可以多副本了"。** 锁跨进程了，但工作记忆仍是 `AsyncSqliteSaver`
+（本地文件，跨进程不能共享）。真要横向扩，下一步是 checkpointer 换 Postgres，
+否则第二个副本读不到第一个副本的 interrupt 位置。
 
 ## 单点调试与评测
 
@@ -213,7 +256,8 @@ python -m evaluation.run_ramp_up       # 爬坡集
 | 语义召回弱 | 索引是离线 hash 桶（128 维），同义改写问法召回不准 | 换 bge-m3 之类的 embedding，`index.model_id` 段改完必须 `--rebuild` |
 | 并发写受限 | 单机 SQLite，写密集会抢锁 | 换 PostgreSQL，`DATABASE_URL` 已经支持，SQL 不用改 |
 | 无真实组织架构 | 身份与数据范围是本地模拟（`models/scope.py`） | 接 SSO，`scope_for()` 的签名可保持不变 |
-| 客服会话锁是进程内的 | 单副本可用，多副本同一会话可能并发 | 锁换 Redis `SET NX EX`、存储换 `RedisSessionStore`、装配改 `app/runtime.py`，共 3 处（约 40 行）；真正的前置条件是 checkpointer 换 Postgres，`AsyncSqliteSaver` 跨进程不能共享 |
+| 客服锁跨进程但工作记忆不跨 | 会话互斥已经是 Redis（`SET NX EX` + 续租），checkpoint 仍是本地 `AsyncSqliteSaver` | checkpointer 换 Postgres 才谈得上多副本；换完再改 `CHECKPOINT_DB` 一行 |
+| 单实例 Redis，无密码 | 只绑 `127.0.0.1`，容器重启靠 AOF 恢复 | 生产用托管 Redis + ACL，`redis.url` 换连接串即可 |
 | 客服只能读判定结果 | N3 的三项判定从未落业务表，`check_rules` 解析的是 `human_decision.ai_summary` 历史文本；`case_attachment` 为空表 | 让 N3 把判定写进结构化列 + 开始写附件，两项核查才能实时复核 |
 | 制度无城市/职级元数据 | 索引只按 `doc_type` 过滤，`chunk` 没有 city/grade/version | 补字段并全量 rebuild，才能做"按城市职级过滤" |
 

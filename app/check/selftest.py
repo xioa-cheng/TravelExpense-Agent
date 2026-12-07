@@ -1,12 +1,17 @@
 # -*- coding: utf-8 -*-
 """问句集自测：stub 模型跑真实库，验证"外壳"而不是"模型聪不聪明"。
 
-    python -m app.check.selftest                # stub 模型，默认
+    python -m app.check.selftest                # stub 模型 + SQLite 记忆（默认）
     python -m app.check.selftest --model llm    # 真模型，验叙述与口吻
+    python -m app.check.selftest --memory redis # 短期记忆走 Redis（需 docker compose up -d redis）
 
 验的是这些事：意图分类、单号抽取、越权/不存在同话术、对比、规则核查、
 制度问答、多轮指代、单轮单据上限、只读拦截、会话归属隔离、短期记忆 TTL、
 上轮引用落库。全部走真实业务库与真实 LangGraph 图，不 mock 网关。
+
+`--memory redis` 跑的是同一套断言，只换 store 与 lock 两个实现——这是"Redis 接得对"
+最有力的证据：不是手工点几下能用，而是同一份验收标准在后端替换后依然全过。
+测试键统一走 `cs:test:` 前缀，跑完清掉，不碰真实会话。
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ from app.check.build import build_check_graph
 from app.db.checkpoint import aclose_checkpointer, make_checkpointer
 from app.check.gateway import load_case
 from app.check.service import CheckService
-from app.check.session import SqliteSessionStore, session_key
+from app.check.session import SqliteSessionStore, session_key, session_lock
 from app.config import get_section, resolve_path
 from app.db.check_store import connect, init_check_db
 from app.db.readonly import ro_session_scope
@@ -34,6 +39,8 @@ EMP = Viewer(user_id="u-emp", role="员工", employee_id="E001")
 # 进程退出前必须关掉的资源：aiosqlite 的工作线程不是 daemon，
 # 不关就会卡在解释器关停阶段（现象是"测试全跑完但进程不退出"）。
 _CLOSERS: list = []
+_REDIS: list = []
+TEST_PREFIX = "cs:test:"
 
 
 class StubModel:
@@ -90,9 +97,57 @@ def _foreign_case(owner: str = "E001") -> str | None:
         ).scalar()
 
 
+async def _memory_backends(kind: str):
+    """按参数选短期记忆后端。默认 SQLite：自测不该依赖 Docker 是否在跑。"""
+    if kind != "redis":
+        return SqliteSessionStore(), session_lock
+
+    from app.check.redis_store import (
+        RedisBreaker,
+        RedisSessionLock,
+        RedisSessionStore,
+        connect_redis,
+    )
+
+    settings = get_section("redis")
+    # 自测的超时放宽：连不上要给出明确原因，而不是被 0.3s 掐断成"未知错误"
+    client = await connect_redis(
+        str(settings.get("url") or ""), connect_timeout=1.0, socket_timeout=2.0
+    )
+    if client is None:
+        raise SystemExit("[abort] Redis 连不上，先起容器：docker compose up -d redis")
+    _REDIS.append(client)
+
+    breaker = RedisBreaker(
+        threshold=int(settings.get("breaker_threshold", 3)),
+        cooldown=float(settings.get("breaker_cooldown", 10)),
+    )
+    ttl = int(get_section("check").get("session_ttl_minutes", 120)) * 60
+    store = RedisSessionStore(
+        client,
+        fallback=SqliteSessionStore(),      # 与线上一致：双写，冷藏兜底
+        ttl_seconds=ttl,
+        prefix=TEST_PREFIX,
+        breaker=breaker,
+    )
+    lock = RedisSessionLock(
+        client,
+        ttl_seconds=int(settings.get("lock_ttl_seconds", 120)),
+        prefix=TEST_PREFIX,
+        breaker=breaker,
+    )
+    return store, lock
+
+
 async def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="只读核对客服自测")
     parser.add_argument("--model", choices=("stub", "llm"), default="stub")
+    parser.add_argument(
+        "--memory",
+        choices=("sqlite", "redis"),
+        default="sqlite",
+        help="短期记忆后端：sqlite（默认，不依赖 Docker）或 redis（需先起容器）",
+    )
     args = parser.parse_args(argv)
 
     init_check_db()
@@ -111,7 +166,8 @@ async def main(argv: list[str] | None = None) -> int:
     )
     _CLOSERS.append(checkpointer)
     graph = build_check_graph(model, rag, checkpointer)
-    svc = CheckService(graph=graph, store=SqliteSessionStore())
+    store, lock = await _memory_backends(args.memory)
+    svc = CheckService(graph=graph, store=store, lock=lock)
 
     checker = Checker()
     tool_calls: list[int] = []
@@ -153,7 +209,8 @@ async def main(argv: list[str] | None = None) -> int:
     if len(case_ids) >= 2:
         out = await ask(f"{case_ids[0]} 和 {case_ids[1]} 分别到哪一步了？")
         checker.check("多单对比", out["intent"] in ("compare", "status") and case_ids[0] in out["answer"]
-                      and case_ids[1] in out["answer"], f"{out['intent']} / {out['tool_calls']} 次工具")
+                      and case_ids[1] in out["answer"],
+                      f"{out['intent']} / {out['tool_calls']} 次工具 / {out['answer'][:60]}")
 
     # 5. 规则核查：必须带"未核查"的诚实项
     n3_seen = {c: (await load_case(FULL, c))["last_decisions"].get("N3") for c in case_ids}
@@ -222,18 +279,39 @@ async def main(argv: list[str] | None = None) -> int:
     out = await ask("那这单呢？", session_id=sid_own)
     checker.check("未过期 → 能继承", case_ids[0] in out["answer"], out["answer"][:40])
 
-    key = session_key(str(FULL.employee_id or FULL.user_id), sid_own)
+    owner = str(FULL.employee_id or FULL.user_id)
+    key = session_key(owner, sid_own)
     conn = connect()
     try:
+        # 在"制造过期"之前取：第 14 项要用这一行验引用只落编号
         row = conn.execute(
             "select prev_evidence_ids, prev_clauses from cs_session where session_id=?", (key,)
         ).fetchone()
+    finally:
+        conn.close()
+
+    # 后端无关的"制造过期"：两端都要过期，缺一不可。
+    # 只删 Redis 不够——读路径 miss 后会回源 SQLite 冷备，那份还新鲜，
+    # 会话就"复活"了（本项第一版就是这么挂的）。生产上两边的 TTL 同源、
+    # 到期是同时的，测试要模拟的正是这件事，而不是"只删一边"。
+    if hasattr(store, "client"):
+        ttl_left = await store.client.ttl(store.key(owner, sid_own))
+        checker.check(
+            "Redis 已给会话设 TTL",
+            0 < ttl_left <= getattr(store, "ttl_seconds", 0),
+            f"{ttl_left}s / 上限 {getattr(store, 'ttl_seconds', 0)}s",
+        )
+        await store.client.delete(store.key(owner, sid_own))
+    conn = connect()
+    try:
         conn.execute(
-            "update cs_session set expires_at=? where session_id=?", ("2000-01-01 00:00:00", key)
+            "update cs_session set expires_at=? where session_id=?",
+            ("2000-01-01 00:00:00", key),
         )
         conn.commit()
     finally:
         conn.close()
+
     out = await ask("那这单呢？", session_id=sid_own)
     checker.check("过期后 → 不继承", case_ids[0] not in out["answer"], out["answer"][:40])
 
@@ -247,17 +325,29 @@ async def main(argv: list[str] | None = None) -> int:
     avg = sum(tool_calls) / max(1, len(tool_calls))
     checker.check("平均工具调用 ≤5", avg <= 5, f"{avg:.1f} 次/轮")
 
-    print(f"\n  模型：{args.model}　问句：{len(tool_calls)} 轮")
+    print(f"\n  模型：{args.model}　记忆：{args.memory}　问句：{len(tool_calls)} 轮")
     return 1 if checker.report() else 0
 
 
 async def _run(argv: list[str] | None = None) -> int:
-    """外壳只做一件事：无论测试怎么结束，都把 checkpointer 关掉。"""
+    """外壳只做两件事：无论测试怎么结束，都把 checkpointer 与 Redis 连接关掉，
+    并清掉本次写在 `cs:test:` 下的键（不把测试会话留在真实库里）。"""
     try:
         return await main(argv)
     finally:
         for checkpointer in _CLOSERS:
             await aclose_checkpointer(checkpointer)
+        for client in _REDIS:
+            from app.check.redis_store import aclose_redis
+
+            try:
+                keys = [k async for k in client.scan_iter(match=f"{TEST_PREFIX}*", count=200)]
+                if keys:
+                    await client.delete(*keys)
+            except Exception:
+                pass                        # 清理失败不影响测试结论
+            finally:
+                await aclose_redis(client)
 
 
 if __name__ == "__main__":

@@ -5,11 +5,13 @@
 一个 run 一个 thread_id、一份独立预算、一份 checkpoint。
 
 异步之后一条 run 的生命周期是：
-    async with session_lock(...)      # 同一会话互斥，抢不到直接 409
-        memory = await store.load()   # 线程内读
+    async with lock(会话键)           # 同一会话互斥，抢不到直接 409
+        memory = await store.load()   # Redis（竖降级到 SQLite）
         final  = await graph.ainvoke()  # 模型等待期让出循环，同机其它提问继续
-        await store.save()            # 线程内写
-锁跨越了这几段 await，所以用的是"占位集合"而不是线程锁（见 session.py）。
+        await store.save()            # 双写：Redis 热存 + SQLite 冷备
+锁跨越了这几段 await，所以用的是"占位"而不是线程锁（见 session.py）。
+`store` 与 `lock` 都是可替换的：未配 Redis 时是 SQLite + 进程内占位，
+配了则是 RedisSessionStore + RedisSessionLock（见 redis_store.py）。
 """
 
 from __future__ import annotations
@@ -17,9 +19,9 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
-from app.check.session import SessionStore, session_lock
+from app.check.session import SessionStore, session_key, session_lock
 from app.check.state import new_state
 from app.models.scope import Viewer
 
@@ -30,6 +32,9 @@ RECURSION_LIMIT = 25
 class CheckService:
     graph: Any
     store: SessionStore
+    # 会话互斥工厂：接受「会话键」，返回异步上下文管理器。
+    # 两个实现（进程内 / Redis）签名一致，所以这里只当默认值用。
+    lock: Callable[[str], Any] = session_lock
 
     async def ask(self, *, question: str, viewer: Viewer, session_id: str | None = None) -> dict:
         question = (question or "").strip()
@@ -38,10 +43,12 @@ class CheckService:
 
         session_id = session_id or f"S-{uuid.uuid4().hex[:10]}"
         run_id = f"RUN-{uuid.uuid4().hex[:12]}"
+        owner = str(viewer.employee_id or viewer.user_id or "")
         started = time.perf_counter()
 
-        async with session_lock(session_id):
-            memory = await self.store.load(session_id, str(viewer.employee_id or viewer.user_id or ""))
+        # 锁键与存储键同构：同一编号在不同人手里是两个窗口，互斥也该分开
+        async with self.lock(session_key(owner, session_id)):
+            memory = await self.store.load(session_id, owner)
             state = new_state(
                 run_id=run_id,
                 viewer={
@@ -104,3 +111,17 @@ class CheckService:
             prev_clauses=prev_clauses,
             prev_evidence_ids=prev_evidence_ids,
         )
+
+    def describe_memory(self) -> dict:
+        """health 用：当前跑的是哪套记忆后端、有没有在降级。
+
+        不在这里探测 Redis——health 不该引发额外往返；只报熔断器已经观测到的状态。
+        """
+        out: dict[str, Any] = {}
+        for name, obj in (("store", self.store), ("lock", self.lock)):
+            describe = getattr(obj, "describe", None)
+            if callable(describe):
+                out[name] = describe()
+            else:
+                out[name] = {"backend": type(obj).__name__}
+        return out
