@@ -41,7 +41,7 @@ def decide(*, intent: str, plan: list[dict], results: dict[str, dict], budget: d
 
 
 def make_observer() -> Callable[[dict], dict]:
-    def observer(state: dict) -> dict:
+    async def observer(state: dict) -> dict:
         verdict, gaps, budget = decide(
             intent=state.get("intent", ""),
             plan=list(state.get("plan") or []),

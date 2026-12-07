@@ -86,7 +86,7 @@ def rag_retrieve_with_expand(
     return hits
 
 
-def format_basis(
+async def format_basis(
     hits: list[Clause], ctx: dict, location: str, llm: "LLMClient | None" = None
 ) -> str:
     """基于检索条款生成带条款号的解释；检索不到标“规则未覆盖”，不编造。
@@ -108,7 +108,7 @@ def format_basis(
             clause_text = "\n".join(
                 f"- {h.doc_title} {h.clause_no}: {h.content[:300]}" for h in hits
             )
-            raw = call_llm(
+            raw = await call_llm(
                 ctx, llm, f"{location}.llm_explain", "基于制度条款生成可选路径及后果",
                 messages=[
                     {"role": "system", "content": (
@@ -130,7 +130,7 @@ def format_basis(
     return basis
 
 
-def explain_rule(
+async def explain_rule(
     state: ReimbursementState, ctx: dict, rag: RagService | None = None,
     llm: "LLMClient | None" = None, **kwargs
 ) -> str:
@@ -139,13 +139,13 @@ def explain_rule(
     hits = rag_retrieve_with_expand(
         build_query(situation), ctx, rag, "N3.explain_rule.rag_retrieve"
     )
-    return format_basis(hits, ctx, "N3.explain_rule", llm)
+    return await format_basis(hits, ctx, "N3.explain_rule", llm)
 
 
-def retrieve_pending_rule(
+async def retrieve_pending_rule(
     ctx: dict, rag: RagService, gap: str, llm: "LLMClient | None" = None
 ) -> str:
     """RAG 落点 2：N5 未决事项依据；只解释依据，不决定是否阻塞。"""
     query = f"{build_query('pending_project')} {gap}"
     hits = rag_retrieve_with_expand(query, ctx, rag, "N5.retrieve_pending_rule")
-    return format_basis(hits, ctx, "N5.retrieve_pending_rule", llm)
+    return await format_basis(hits, ctx, "N5.retrieve_pending_rule", llm)

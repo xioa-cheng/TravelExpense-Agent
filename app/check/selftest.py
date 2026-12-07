@@ -12,12 +12,14 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 import time
 
 from sqlalchemy import text
 
-from app.check.build import build_check_graph, make_checkpointer
+from app.check.build import build_check_graph
+from app.db.checkpoint import aclose_checkpointer, make_checkpointer
 from app.check.gateway import load_case
 from app.check.service import CheckService
 from app.check.session import SqliteSessionStore, session_key
@@ -29,13 +31,17 @@ from app.models.scope import Viewer
 FULL = Viewer(user_id="u-audit", role="财务审核员", employee_id="E900")
 EMP = Viewer(user_id="u-emp", role="员工", employee_id="E001")
 
+# 进程退出前必须关掉的资源：aiosqlite 的工作线程不是 daemon，
+# 不关就会卡在解释器关停阶段（现象是"测试全跑完但进程不退出"）。
+_CLOSERS: list = []
+
 
 class StubModel:
     """确定性假模型：只认任务标记，不做任何推理。链路本身必须能靠它跑通。"""
 
     intent_table = {"需要我做什么": "status", "帮我看看": "status"}
 
-    def chat_json(self, messages: list[dict], *, temperature: float = 0.0) -> dict:
+    async def achat_json(self, messages: list[dict], *, temperature: float = 0.0) -> dict:
         system = messages[0]["content"]
         user = messages[-1]["content"]
         if "[TASK:INTENT]" in system:
@@ -47,7 +53,7 @@ class StubModel:
             return {"search_query": "", "extra_tools": []}
         return {}
 
-    def chat(self, messages: list[dict], *, temperature: float = 0.0) -> str:
+    async def achat(self, messages: list[dict], *, temperature: float = 0.0) -> str:
         return "（stub 叙述）" if "[TASK:ANSWER]" in messages[0]["content"] else ""
 
 
@@ -84,7 +90,7 @@ def _foreign_case(owner: str = "E001") -> str | None:
         ).scalar()
 
 
-def main(argv: list[str] | None = None) -> int:
+async def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="只读核对客服自测")
     parser.add_argument("--model", choices=("stub", "llm"), default="stub")
     args = parser.parse_args(argv)
@@ -100,14 +106,18 @@ def main(argv: list[str] | None = None) -> int:
         from app.rag.rag_service import RagService
         rag = RagService()
 
-    graph = build_check_graph(model, rag, make_checkpointer(resolve_path(get_section("check")["checkpoint_db"])))
+    checkpointer = await make_checkpointer(
+        str(resolve_path(get_section("check")["checkpoint_db"]))
+    )
+    _CLOSERS.append(checkpointer)
+    graph = build_check_graph(model, rag, checkpointer)
     svc = CheckService(graph=graph, store=SqliteSessionStore())
 
     checker = Checker()
     tool_calls: list[int] = []
 
-    def ask(question: str, viewer: Viewer = FULL, session_id: str | None = None) -> dict:
-        result = svc.ask(question=question, viewer=viewer, session_id=session_id)
+    async def ask(question: str, viewer: Viewer = FULL, session_id: str | None = None) -> dict:
+        result = await svc.ask(question=question, viewer=viewer, session_id=session_id)
         tool_calls.append(result["tool_calls"])
         return result
 
@@ -118,8 +128,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # 1. 单据状态：答案里的状态必须与库里一致（由代码渲染，不是模型说）
     for case_no in case_ids[:3]:
-        expected = load_case(FULL, case_no)
-        out = ask(f"{case_no} 现在到哪一步了？")
+        expected = await load_case(FULL, case_no)
+        out = await ask(f"{case_no} 现在到哪一步了？")
         checker.check(
             f"状态查询 {case_no}",
             case_no in out["answer"] and expected["status"] in out["answer"] and out["verdict"] == "enough",
@@ -129,49 +139,50 @@ def main(argv: list[str] | None = None) -> int:
     # 2. 越权与不存在：同一句话
     foreign = _foreign_case()
     if foreign:
-        out = ask(f"{foreign} 进度怎么样？", viewer=EMP)
+        out = await ask(f"{foreign} 进度怎么样？", viewer=EMP)
         checker.check(f"越权单号 {foreign} → 查不到这张单", "查不到这张单" in out["answer"], out["answer"][:40])
-    out = ask("ZZ9999 现在到哪了？")
+    out = await ask("ZZ9999 现在到哪了？")
     checker.check("不存在单号 → 查不到这张单", "查不到这张单" in out["answer"], out["answer"][:40])
 
     # 3. 没给单号：追问，不进域循环
-    out = ask("我这单到哪了？")
+    out = await ask("我这单到哪了？")
     checker.check("无单号 → 追问", "单号" in out["answer"] and out["verdict"] == "need_user_input",
                   f"{out['intent']} / {out['tool_calls']} 次工具")
 
     # 4. 多单对比
     if len(case_ids) >= 2:
-        out = ask(f"{case_ids[0]} 和 {case_ids[1]} 分别到哪一步了？")
+        out = await ask(f"{case_ids[0]} 和 {case_ids[1]} 分别到哪一步了？")
         checker.check("多单对比", out["intent"] in ("compare", "status") and case_ids[0] in out["answer"]
                       and case_ids[1] in out["answer"], f"{out['intent']} / {out['tool_calls']} 次工具")
 
     # 5. 规则核查：必须带"未核查"的诚实项
-    target = next((c for c in case_ids if load_case(FULL, c)["last_decisions"].get("N3")), case_ids[0])
-    out = ask(f"{target} 有没有缺件、超标这类问题？")
+    n3_seen = {c: (await load_case(FULL, c))["last_decisions"].get("N3") for c in case_ids}
+    target = next((c for c in case_ids if n3_seen[c]), case_ids[0])
+    out = await ask(f"{target} 有没有缺件、超标这类问题？")
     checker.check("规则核查 → 有发现或明确未核查",
                   "核查发现" in out["answer"] and ("未核查" in out["answer"] or "P1" in out["answer"] or "P2" in out["answer"]),
                   out["intent"])
 
     # 6. 制度问答：条款号必须来自检索
-    out = ask("住宿超标了还能不能报销？")
+    out = await ask("住宿超标了还能不能报销？")
     checker.check("制度问答 → 带条款号", "条款" in out["answer"] and out["verdict"] in ("enough", "terminal_failed"),
                   f"{out['intent']} / {out['tool_calls']} 次工具")
 
     # 7. 闲聊 → 能力清单，不去查库
-    out = ask("你好")
+    out = await ask("你好")
     checker.check("闲聊 → 能力清单", out["intent"] == "chitchat" and "只读核查" in out["answer"],
                   f"{out['intent']} / {out['tool_calls']} 次工具")
 
     # 8. 多轮指代：第二轮"那这单呢"要接上第一轮的单号
     sid = f"S-selftest-{int(time.time() * 1000)}"
-    ask(f"{case_ids[0]} 到哪了？", session_id=sid)
-    out = ask("那这单的未决事项呢？", session_id=sid)
+    await ask(f"{case_ids[0]} 到哪了？", session_id=sid)
+    out = await ask("那这单的未决事项呢？", session_id=sid)
     checker.check("多轮指代 → 沿用上一单", case_ids[0] in out["answer"], out["answer"][:40])
 
     # 9. 单轮单据上限
     many = _visible_ids(8)
     if len(many) >= 6:
-        out = ask("、".join(many[:6]) + " 这几张单分别到哪了？")
+        out = await ask("、".join(many[:6]) + " 这几张单分别到哪了？")
         checker.check("单轮单据上限 ≤5", "本轮最多核对 5 张单" in out["answer"], f"{len(many[:6])} 个单号")
 
     # 10. 只读被驱动层拦住
@@ -202,13 +213,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # 12. 会话归属：同一 session_id 换个人来问，不继承前一个人的记忆
     sid_own = f"S-selftest-own-{int(time.time() * 1000)}"
-    ask(f"{case_ids[0]} 到哪了？", session_id=sid_own)
+    await ask(f"{case_ids[0]} 到哪了？", session_id=sid_own)
     other = Viewer(user_id="u-other", role="财务审核员", employee_id="E9977")
-    out = ask("那这单呢？", viewer=other, session_id=sid_own)
+    out = await ask("那这单呢？", viewer=other, session_id=sid_own)
     checker.check("换人不继承会话记忆", case_ids[0] not in out["answer"], out["answer"][:40])
 
     # 13. TTL 对照：未过期能继承，过期后不能
-    out = ask("那这单呢？", session_id=sid_own)
+    out = await ask("那这单呢？", session_id=sid_own)
     checker.check("未过期 → 能继承", case_ids[0] in out["answer"], out["answer"][:40])
 
     key = session_key(str(FULL.employee_id or FULL.user_id), sid_own)
@@ -223,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         conn.commit()
     finally:
         conn.close()
-    out = ask("那这单呢？", session_id=sid_own)
+    out = await ask("那这单呢？", session_id=sid_own)
     checker.check("过期后 → 不继承", case_ids[0] not in out["answer"], out["answer"][:40])
 
     # 14. 上轮引用只落编号：evidence_id 有值，条款正文不进会话
@@ -240,5 +251,14 @@ def main(argv: list[str] | None = None) -> int:
     return 1 if checker.report() else 0
 
 
+async def _run(argv: list[str] | None = None) -> int:
+    """外壳只做一件事：无论测试怎么结束，都把 checkpointer 关掉。"""
+    try:
+        return await main(argv)
+    finally:
+        for checkpointer in _CLOSERS:
+            await aclose_checkpointer(checkpointer)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(asyncio.run(_run()))

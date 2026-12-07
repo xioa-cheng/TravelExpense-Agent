@@ -49,9 +49,9 @@ def amount_rows(data: dict) -> list[dict]:
     return rows
 
 
-def get_case(ctx: ToolContext, case_no: str) -> ToolResult:
+async def get_case(ctx: ToolContext, case_no: str) -> ToolResult:
     try:
-        data = load_case(ctx.viewer, case_no)
+        data = await load_case(ctx.viewer, case_no)
     except Unavailable:
         return unavailable(case_no)
 
@@ -71,16 +71,16 @@ def get_case(ctx: ToolContext, case_no: str) -> ToolResult:
     }
     money = "，".join(f"{r['label']} {r['text']}" for r in amounts if r["cents"] is not None)
     summary = f"{case_no}：{data['status']}；当前待办 {data['pending_role']}；{money or '金额未生成'}"
-    ref = evidence.record(
+    ref = await evidence.record(
         run_id=ctx.run_id, tool="get_case", case_no=case_no, kind="case",
         summary=summary, payload=data,
     )
     return ToolResult(ok=True, summary=summary, facts=facts, evidence_id=ref.evidence_id)
 
 
-def get_case_timeline(ctx: ToolContext, case_no: str, limit: int = 10) -> ToolResult:
+async def get_case_timeline(ctx: ToolContext, case_no: str, limit: int = 10) -> ToolResult:
     try:
-        rows = load_timeline(ctx.viewer, case_no, limit=limit)
+        rows = await load_timeline(ctx.viewer, case_no, limit=limit)
     except Unavailable:
         return unavailable(case_no)
 
@@ -98,16 +98,16 @@ def get_case_timeline(ctx: ToolContext, case_no: str, limit: int = 10) -> ToolRe
         summary = "；".join(f"{i['label']}（{i['actor_role']}{' ' + i['actor_id'] if i['actor_id'] else ''} {i['at'][:16]}）" for i in items[-4:])
     else:
         summary = f"{case_no} 没有任何事件留痕"
-    ref = evidence.record(
+    ref = await evidence.record(
         run_id=ctx.run_id, tool="get_case_timeline", case_no=case_no, kind="timeline",
         summary=f"{case_no} 最近 {len(items)} 条事件", payload={"case_no": case_no, "items": rows},
     )
     return ToolResult(ok=True, summary=summary, facts={"case_no": case_no}, items=items, evidence_id=ref.evidence_id)
 
 
-def get_case_issues(ctx: ToolContext, case_no: str) -> ToolResult:
+async def get_case_issues(ctx: ToolContext, case_no: str) -> ToolResult:
     try:
-        rows = load_issues(ctx.viewer, case_no)
+        rows = await load_issues(ctx.viewer, case_no)
     except Unavailable:
         return unavailable(case_no)
 
@@ -116,7 +116,7 @@ def get_case_issues(ctx: ToolContext, case_no: str) -> ToolResult:
         summary = "；".join(f"{i['issue']}（待 {i['owner_role']} 处理）" for i in items)
     else:
         summary = f"{case_no} 当前没有未决事项"
-    ref = evidence.record(
+    ref = await evidence.record(
         run_id=ctx.run_id, tool="get_case_issues", case_no=case_no, kind="issues",
         summary=summary, payload={"case_no": case_no, "items": rows},
     )

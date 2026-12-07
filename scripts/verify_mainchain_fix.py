@@ -5,7 +5,13 @@
     python scripts/verify_mainchain_fix.py --keep    # 保留数据便于手工看
 
 原则：不 mock 图、不 mock DAO。唯一被替换的是"图执行失败"那一条——
-要验"resume 失败后重发不重复留痕"，就必须真的让 invoke 抛一次。
+要验"resume 失败后重发不重复留痕"，就必须真的让 resume 抛一次。
+
+异步改造后本节的两处调整：
+- 待答问题只从 HTTP 响应取（不再直接读 checkpointer 的 get_state）。
+  这样验的还是对外契约，而不是内部实现；
+- "图执行失败"改成替换 `DecisionService._resume`——resume 在图里只有这一个
+  入口，替换它比替换 graph 上的方法更稳（也不依赖图对象可否赋值）。
 """
 
 from __future__ import annotations
@@ -23,9 +29,11 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from fastapi.testclient import TestClient
 
-from app.main import app, case_service, decision_service
+from app.main import app
 from app.models.case import SubmitRequest
 from app.models.scope import Viewer
+from app.runtime import get_runtime
+from app.services.decision_service import DecisionService
 
 DB = PROJECT_ROOT / "reimbursement.db"
 CKPT = PROJECT_ROOT / "checkpoint.db"
@@ -71,18 +79,15 @@ def count_decisions(case_id: str, node: str) -> int:
                (case_id, node))[0][0]
 
 
-def current_pending(case_id: str) -> dict | None:
-    """从 checkpointer 读当前提问（GET 只回数据库里的状态，不含 pending）。"""
-    snap = decision_service.graph.get_state({"configurable": {"thread_id": case_id}})
-    if not snap.values or not snap.tasks or not snap.tasks[0].interrupts:
-        return None
-    return snap.tasks[0].interrupts[0].value
+def drive(client: TestClient, case_id: str, headers: dict, opened: dict, limit: int = 20) -> dict:
+    """按响应里的 pending 逐个作答，直到没有 pending 或到达上限。
 
-
-def drive(client: TestClient, case_id: str, headers: dict, limit: int = 20) -> dict:
-    """按图当前挂起的提问逐个作答，直到没有 pending 或到达上限。"""
+    每一次 POST 都返回"下一个待答"，所以整条驱动链只依赖对外契约，
+    不需要回头读 checkpointer —— 也就不会因为内部存储换成异步而失效。
+    """
+    payload = opened
     for _ in range(limit):
-        pending = current_pending(case_id)
+        pending = payload.get("pending")
         if not pending:
             return client.get(f"/cases/{case_id}", headers=headers).json()
         node = pending["node"]
@@ -93,6 +98,7 @@ def drive(client: TestClient, case_id: str, headers: dict, limit: int = 20) -> d
             "fields": FIELDS.get(node, {}), "note": "verify",
         })
         assert r.status_code == 200, f"{node} 作答失败: {r.status_code} {r.text}"
+        payload = r.json()
     raise AssertionError("流程未在 20 步内结束")
 
 
@@ -146,7 +152,7 @@ def main() -> None:
 
         # ---- 4 正常推进 + 时区 --------------------------------------------
         print("\n[4] 正常作答到终态")
-        final = drive(client, case, EMP)
+        final = drive(client, case, EMP, first)
         ck.check("终态已付款", final["status"] == "已付款", final["status"])
         ck.check("N6 追加批准两次留痕（>5000）", count_decisions(case, "N6") == 2,
                  count_decisions(case, "N6"))
@@ -192,10 +198,10 @@ def main() -> None:
         r = client.post(f"/cases/{joint}/decisions", headers=EMP, json={
             "node": "N3", "role": "唐映秋", "action": "pass", "fields": {}, "note": ""})
         ck.check("N4 第一个提问是 P101", "P101" in r.json()["pending"]["role"], r.json())
-        client.post(f"/cases/{joint}/decisions", headers=EMP, json={
+        r = client.post(f"/cases/{joint}/decisions", headers=EMP, json={
             "node": "N4", "role": "项目负责人(P101)", "action": "confirm", "fields": {}, "note": "P101"})
-        ck.check("N4 第二个提问是 P102", "P102" in (current_pending(joint) or {}).get("role", ""),
-                 current_pending(joint))
+        ck.check("N4 第二个提问是 P102", "P102" in (r.json().get("pending") or {}).get("role", ""),
+                 r.json())
         asks = sql("SELECT ask_id FROM human_decision WHERE case_id=? AND node='N4' ORDER BY decision_id",
                    (joint,))
         ck.check("两次提问票据不同（唯一索引不误伤）",
@@ -216,21 +222,21 @@ def main() -> None:
         body = {"node": "N1", "role": "部门负责人", "action": "approved",
                 "fields": {}, "note": "retry"}
 
-        real_invoke = decision_service.graph.invoke
+        real_resume = DecisionService._resume
         state = {"n": 0}
 
-        def flaky(payload, config=None, **kwargs):
+        async def flaky(self, config, payload):
             state["n"] += 1
             if state["n"] == 1:
                 raise RuntimeError("模拟图执行失败")
-            return real_invoke(payload, config, **kwargs)
+            return await real_resume(self, config, payload)
 
-        decision_service.graph.invoke = flaky
+        DecisionService._resume = flaky
         try:
             r1 = client.post(f"/cases/{retry_case}/decisions", headers=EMP, json=body)
             r2 = client.post(f"/cases/{retry_case}/decisions", headers=EMP, json=body)
         finally:
-            decision_service.graph.invoke = real_invoke
+            DecisionService._resume = real_resume
 
         ck.check("首次失败为 5xx", r1.status_code >= 500, r1.status_code)
         ck.check("重发成功推进", r2.status_code == 200, r2.text)
@@ -239,6 +245,7 @@ def main() -> None:
 
         # ---- 11 并发取号 ---------------------------------------------------
         print("\n[11] 并发建单取号")
+        case_service = get_runtime().case_service
         actor = Viewer(user_id="E1001", role="员工", employee_id="E1001")
         req = SubmitRequest(employee_id="E1001", trip_task="并发", trip_location="x",
                             trip_time="x", estimated_cost_cents=1, amount_cents=1,

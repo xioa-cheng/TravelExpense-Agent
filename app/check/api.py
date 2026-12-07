@@ -27,7 +27,7 @@ class AskRequest(BaseModel):
     session_id: str | None = Field(default=None, description="同一会话沿用，空则新建")
 
 
-def viewer_from_headers(
+async def viewer_from_headers(
     x_user_id: str = Header(default=""),
     x_role: str = Header(default="employee"),
     x_employee_id: str = Header(default=""),
@@ -46,10 +46,10 @@ def viewer_from_headers(
 
 
 @router.post("/ask")
-def ask(req: AskRequest, viewer: Viewer = Depends(viewer_from_headers),
+async def ask(req: AskRequest, viewer: Viewer = Depends(viewer_from_headers),
         svc: CheckService = Depends(get_check_service)):
     try:
-        return svc.ask(question=req.question, viewer=viewer, session_id=req.session_id)
+        return await svc.ask(question=req.question, viewer=viewer, session_id=req.session_id)
     except SessionBusy:
         raise HTTPException(status_code=409, detail="同一会话上一轮还在处理，请稍后再问")
     except ValueError as exc:

@@ -19,11 +19,11 @@ router = APIRouter(prefix="/cases", tags=["decisions"])
 
 
 @router.post("/{case_id}/decisions", response_model=CaseResponse)
-def submit_decision(
+async def submit_decision(
     case_id: str,
     req: DecisionRequest,
     actor: Viewer = Depends(get_actor),
     svc: DecisionService = Depends(get_decision_service),
 ):
     """提交人工决定，恢复图的 interrupt：返回下一个 pending 或结果。"""
-    return svc.submit(case_id, req, actor)
+    return await svc.submit(case_id, req, actor)

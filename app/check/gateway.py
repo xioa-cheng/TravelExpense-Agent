@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from typing import Any
@@ -83,7 +84,7 @@ def _iso(value: Any) -> str:
     return str(value) if value else ""
 
 
-def load_case(viewer: Viewer, case_no: str) -> dict:
+def _load_case(viewer: Viewer, case_no: str) -> dict:
     """单据核心字段 + 最新事件 + 未决事项 + 最近一次 N3/N5 判定 + 附件数。"""
     with ro_session_scope() as s:
         case = _require(s, viewer, case_no)
@@ -160,7 +161,7 @@ def load_case(viewer: Viewer, case_no: str) -> dict:
     }
 
 
-def load_timeline(viewer: Viewer, case_no: str, limit: int = 10) -> list[dict]:
+def _load_timeline(viewer: Viewer, case_no: str, limit: int = 10) -> list[dict]:
     """按时间正序返回最近 limit 条事件；`event_type` 前缀匹配交给上层翻译。"""
     limit = max(1, min(int(limit), 30))
     with ro_session_scope() as s:
@@ -182,7 +183,7 @@ def load_timeline(viewer: Viewer, case_no: str, limit: int = 10) -> list[dict]:
     ]
 
 
-def load_issues(viewer: Viewer, case_no: str) -> list[dict]:
+def _load_issues(viewer: Viewer, case_no: str) -> list[dict]:
     with ro_session_scope() as s:
         _require(s, viewer, case_no)
         rows = s.execute(
@@ -203,7 +204,7 @@ def load_issues(viewer: Viewer, case_no: str) -> list[dict]:
     ]
 
 
-def resolve_case_no(viewer: Viewer, case_no: str) -> bool:
+def _resolve_case_no(viewer: Viewer, case_no: str) -> bool:
     """存在且在范围内才算解析成功；两种失败不区分。"""
     try:
         with ro_session_scope() as s:
@@ -227,3 +228,33 @@ def assert_required_columns() -> dict[str, int]:
                 raise RuntimeError(f"表 {table} 缺列 {sorted(missing)}：主链路改字段名后必须同步本模块")
             seen[table] = len(cols)
     return seen
+
+
+# ---------------------------------------------------------------------------
+# 异步出口：一次查询 = 一次线程切换
+# ---------------------------------------------------------------------------
+# 为什么不在事务里 await：SQLAlchemy 的同步 Session 与线程绑定，跨 await 使用
+# 会让同一条连接被两个线程碰。这里把「开连接 → 查 → 关连接」整段放进一个
+# 线程，事件循环只等结果。读多快？SQLite 单表主键读是微秒级，真正耗时的是
+# 上游模型；这层隔离的意义是不让微秒级的等待卡住整个循环。
+async def load_case(viewer: Viewer, case_no: str) -> dict:
+    """单据核心字段 + 最新事件 + 未决事项 + 最近一次 N3/N5 判定 + 附件数。"""
+    return await asyncio.to_thread(_load_case, viewer, case_no)
+
+
+async def load_timeline(viewer: Viewer, case_no: str, limit: int = 10) -> list[dict]:
+    """按时间正序返回最近 limit 条事件；`event_type` 前缀匹配交给上层翻译。"""
+    return await asyncio.to_thread(_load_timeline, viewer, case_no, limit)
+
+
+async def load_issues(viewer: Viewer, case_no: str) -> list[dict]:
+    """未决事项全量（含已解决），由工具层筛未解决的给模型看。"""
+    return await asyncio.to_thread(_load_issues, viewer, case_no)
+
+
+async def resolve_case_no(viewer: Viewer, case_no: str) -> bool:
+    """存在且在范围内才算解析成功；两种失败不区分。
+
+    Validator 对计划里的每张单都要过一次，是单轮里调用次数最多的只读查询。
+    """
+    return await asyncio.to_thread(_resolve_case_no, viewer, case_no)

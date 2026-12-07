@@ -152,16 +152,49 @@ export LANGSMITH_API_KEY=...     # 可选，不配则跳过上报
 python scripts/check_config.py              # 配置自检
 python scripts/indexer/build_index.py --rebuild   # 建 RAG 索引（改过 index 段必须重建）
 uvicorn app.main:app --reload
+python scripts/bench_async.py --n 8         # 并发验收：串行 vs 并发
 ```
 
-单点调试不想起服务：
+## 异步架构
+
+整条链是 async 的：`async def` 路由 → `await service` → `await graph.ainvoke`
+→ `async def` 节点 → `await llm.achat`。这样做的收益只有一个，但要紧：
+**模型等待期不占线程**。一笔建单里 N3 最多等 4 轮模型、N5 再等 1 次，
+同步实现下这段时间整条线程被占着；异步之后同一个 worker 可以同时挂几百笔。
+
+分层边界（改代码时按这条线判断该不该 async）：
+
+| 层 | 形态 | 理由 |
+|---|---|---|
+| 路由 / Service | `async def` | 只做编排，等的是下游 |
+| LangGraph 节点 | `async def` | 同步节点在 `ainvoke` 下会被丢进线程池，白付切换成本 |
+| 模型客户端 | `achat` / `achat_json` / `achat_with_tools` | 真正的网络等待；进程级 `httpx.AsyncClient` 复用连接 |
+| RAG 检索 | **保持同步** | 全程在进程内（hash 向量 + BM25 + rerank），是 CPU 密集，async 只多一次切换 |
+| SQLAlchemy 读写 | 同步函数 + `db_call()` 丢线程 | 同步 Session 与线程绑定，整段事务必须同线程；不让它阻塞循环 |
+| checkpoint | `AsyncSqliteSaver` | 与 `ainvoke` 同一条执行路径，interrupt/resume 时序可推理 |
+
+三个刻意为之的决定：
+
+1. **装配搬进 lifespan**（`app/runtime.py`）。异步 checkpointer 与连接池都要绑
+   运行中的事件循环，import 期创建等于在没有循环时绑定。未就绪时依赖注入
+   直接返回 503（`runtime_not_ready`），而不是让请求撞上半初始化的对象。
+2. **客服 Act 并发执行工具**，并发度由 `check.act_concurrency` 控制（默认 4）。
+   计划里的任务互不依赖，串行等于把彼此等待相加；结果按计划顺序合并，
+   预算在合并阶段单线程扣减，所以轨迹仍然可复算。
+3. **会话互斥用"占位集合"而不是锁对象**。`threading.Lock` 的字典条目只增不减，
+   长跑进程里会随会话数无限增长；异步下同会话互斥只需"谁在用"，检查与占用
+   之间没有 await，天然原子。抢不到立刻 409，语义与改造前一致。
+
+实测（`scripts/bench_async.py --n 8`，单机）：8 个并发问句合计 3.4s，
+串行合计 16.6s，**4.9×**；`GET /cases` 纯 DB 读 2.0×。同会话并发被正确
+挡成 `[200, 409, 409]`。
+
+## 单点调试与评测
 
 ```bash
-python scripts/try_graph.py     # 跑一条完整流程
+python scripts/try_graph.py     # 跑一条完整流程（异步 saver + ainvoke）
 python scripts/try_rag.py       # 试一句制度问法，看各阶段命中
 ```
-
-## 评测
 
 ```bash
 python -m evaluation.run_regression    # 回归集
@@ -169,6 +202,7 @@ python -m evaluation.run_ramp_up       # 爬坡集
 ```
 
 四段式：`load` 读 jsonl → `trial` 多次重跑取稳定 → `grade` 打分并归因失败类型 → `aggregate` 汇总，报告落 `evaluation/reports/`（不入库，可重新生成）。
+评测链路只走检索（CPU 密集、无网络），所以刻意保持同步——异步改造没有碰它。
 
 ## 已知边界
 
@@ -179,7 +213,7 @@ python -m evaluation.run_ramp_up       # 爬坡集
 | 语义召回弱 | 索引是离线 hash 桶（128 维），同义改写问法召回不准 | 换 bge-m3 之类的 embedding，`index.model_id` 段改完必须 `--rebuild` |
 | 并发写受限 | 单机 SQLite，写密集会抢锁 | 换 PostgreSQL，`DATABASE_URL` 已经支持，SQL 不用改 |
 | 无真实组织架构 | 身份与数据范围是本地模拟（`models/scope.py`） | 接 SSO，`scope_for()` 的签名可保持不变 |
-| 客服会话锁是进程内的 | 单副本可用，多副本同一会话可能并发 | 锁换 Redis `SET NX EX`、存储换 `RedisSessionStore`、装配改 `main.py`，共 3 处（约 40 行）；真正的前置条件是 checkpointer 换 Postgres，`SqliteSaver` 跨进程不能共享 |
+| 客服会话锁是进程内的 | 单副本可用，多副本同一会话可能并发 | 锁换 Redis `SET NX EX`、存储换 `RedisSessionStore`、装配改 `app/runtime.py`，共 3 处（约 40 行）；真正的前置条件是 checkpointer 换 Postgres，`AsyncSqliteSaver` 跨进程不能共享 |
 | 客服只能读判定结果 | N3 的三项判定从未落业务表，`check_rules` 解析的是 `human_decision.ai_summary` 历史文本；`case_attachment` 为空表 | 让 N3 把判定写进结构化列 + 开始写附件，两项核查才能实时复核 |
 | 制度无城市/职级元数据 | 索引只按 `doc_type` 过滤，`chunk` 没有 city/grade/version | 补字段并全量 rebuild，才能做"按城市职级过滤" |
 

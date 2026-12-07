@@ -61,7 +61,7 @@ def _dedupe(plan: list[dict]) -> list[dict]:
 
 
 def make_planner(model: Any) -> Callable[[dict], dict]:
-    def planner(state: dict) -> dict:
+    async def planner(state: dict) -> dict:
         intent = state.get("intent", "")
         entities = state.get("entities") or {}
         case_nos = list(entities.get("case_nos") or [])
@@ -77,7 +77,7 @@ def make_planner(model: Any) -> Callable[[dict], dict]:
             budget, ok = take_llm(budget)
             if ok and model is not None:
                 try:
-                    draft = model.chat_json(
+                    draft = await model.achat_json(
                         ctx_plan(intent, entities, list(state.get("gaps") or []), question)
                     )
                     query = str(draft.get("search_query") or "").strip()

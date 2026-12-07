@@ -73,7 +73,7 @@ def attach_basis(ctx: dict, location: str, basis: str) -> None:
             return
 
 
-def call_llm(
+async def call_llm(
     ctx: dict,
     llm: LLMClient,
     location: str,
@@ -84,11 +84,14 @@ def call_llm(
 
     失败时把状态追加到同一条记录再抛出——否则审计只看到“调用过”，
     分不清是真跑了还是抛错，异常降级会变成无声降级。
+
+    异步的理由：N3 一轮可能并行发起多个工具调用，其中 explain_rule 与
+    check_duplicate 都要等模型。同步调用会把等待变成阻塞，并行就退化成串行。
     """
     ctx["llm_calls"].append(f"{location}: {purpose}")
     msgs = messages or [{"role": "user", "content": purpose}]
     try:
-        return llm.chat(msgs)
+        return await llm.achat(msgs)
     except Exception as exc:
         ctx["llm_calls"][-1] += f" [FAILED {type(exc).__name__}: {str(exc)[:80]}]"
         raise

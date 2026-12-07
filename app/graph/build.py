@@ -4,7 +4,12 @@
 N3 拆为 N3a(compute)/N3b(confirm)，N5 拆为 N5a(compute)/N5b(confirm)：
 compute 无 interrupt，resume 时不重跑；confirm 只含 interrupt，从 state 读摘要。
 对外只暴露 build_graph(rag, llm, checkpointer) -> CompiledStateGraph。
-Service 用 graph.invoke(input, config) / graph.invoke(Command(resume=...), config)
+
+**全图 async**：节点一律 async def，由 `await graph.ainvoke(...)` 驱动。
+同步节点在 ainvoke 下会被丢进线程池执行——白付一次线程切换，还让
+`interrupt()` 的上下文传递多绕一层。纯规则节点也写成 async def，只为消掉这层开销。
+条件边/路由函数仍是同步纯函数（只读 state 做判断），LangGraph 不要求它们异步。
+Service 用 ainvoke(input, config) / ainvoke(Command(resume=...), config)
 驱动，thread_id = case_id。图不 import DAO、不碰 DB、不直连向量库/具体模型客户端。
 """
 
@@ -57,13 +62,20 @@ def build_graph(rag: RagService, llm: LLMClient, checkpointer: BaseCheckpointSav
     """构图并编译。rag/llm 由 main 注入；checkpointer 由 main 注入。"""
     graph = StateGraph(ReimbursementState)
 
+    # 需要注入依赖的两个节点用 async 闭包包一层（节点签名只收 state）
+    async def n3a(state: ReimbursementState) -> dict:
+        return await n3_compute(state, rag, llm)
+
+    async def n5a(state: ReimbursementState) -> dict:
+        return await n5_compute(state, rag, llm)
+
     # 节点：N3a/N5a 需 rag+llm（无 interrupt，resume 不重跑）；N3b/N5b 纯人工卡点
     graph.add_node("N1", n1)                                    # 工具节点
     graph.add_node("N2", n2)                                    # 工具节点
-    graph.add_node("N3a", lambda s: n3_compute(s, rag, llm))    # 单 Agent：手写 ReAct
+    graph.add_node("N3a", n3a)                                  # 单 Agent：手写 ReAct
     graph.add_node("N3b", n3_confirm)                           # 人工卡点
     graph.add_node("N4", n4)                                    # 工具节点
-    graph.add_node("N5a", lambda s: n5_compute(s, rag, llm))    # 模型节点：RAG + LLM
+    graph.add_node("N5a", n5a)                                  # 模型节点：RAG + LLM
     graph.add_node("N5b", n5_confirm)                           # 人工卡点
     graph.add_node("N6", n6)                                    # 工具节点
     graph.add_node("N7", n7)                                    # 工具节点

@@ -8,7 +8,7 @@ from langgraph.types import interrupt
 from app.graph.state import ReimbursementState, ask
 
 
-def n1(state: ReimbursementState) -> dict:
+async def n1(state: ReimbursementState) -> dict:
     d = interrupt(ask(
         "N1", "trip_approval", "部门负责人", "这次行程及预计支出是否获准？",
         {"固定文案": "联合任务可注明承担待确认", "节点类型": "工具节点，不调LLM"},

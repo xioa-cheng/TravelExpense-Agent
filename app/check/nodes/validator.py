@@ -19,7 +19,7 @@ from app.check.tools import TOOL_SPECS
 
 
 def make_validator() -> Callable[[dict], dict]:
-    def validator(state: dict) -> dict:
+    async def validator(state: dict) -> dict:
         plan = list(state.get("plan") or [])
         budget = state.get("budget", {})
         viewer = gateway.viewer_of(state.get("viewer") or {})
@@ -48,7 +48,7 @@ def make_validator() -> Callable[[dict], dict]:
 
             if spec.needs_case:
                 case_no = str(task["args"].get("case_no") or "")
-                if not gateway.resolve_case_no(viewer, case_no):
+                if not await gateway.resolve_case_no(viewer, case_no):
                     results[task["task_id"]] = {
                         "ok": False,
                         "summary": "查不到这张单",

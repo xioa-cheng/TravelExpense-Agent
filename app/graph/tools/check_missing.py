@@ -6,6 +6,6 @@ from __future__ import annotations
 from app.graph.state import ReimbursementState
 
 
-def check_missing(state: ReimbursementState, ctx: dict, **kwargs) -> str:
+async def check_missing(state: ReimbursementState, ctx: dict, **kwargs) -> str:
     items = "、".join(state.get("missing_documents", ())) or "材料齐全"
     return f"缺件检查（规则）：{items}"

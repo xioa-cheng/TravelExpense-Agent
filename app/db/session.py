@@ -4,18 +4,27 @@
 本地演示用 SQLite；jsonb → JSON，bigserial → Integer 自增。
 生产切 PostgreSQL 只改 config.DATABASE_URL，不改表定义语义。
 checkpoint 表由 LangGraph checkpointer 自管，这里不手写。
+
+**异步边界**：SQLAlchemy 的同步 Session 与线程绑定，不能跨 await 使用。
+所以"一次事务"整体交给 `db_call()` 在线程里跑完（含 commit/rollback），
+Service 侧只 await 结果。这样做的好处是业务代码不用为异步重写，
+坏处是不能在事务里穿插 await——这本来就是事务该有的样子。
 """
 
 from __future__ import annotations
 
-from collections.abc import Generator
+import asyncio
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import datetime
+from typing import TypeVar
 
 from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, DateTime, UniqueConstraint, create_engine, event, func, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from app.db.config import DATABASE_URL
+
+T = TypeVar("T")
 
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
 # timeout：并发建单时后到的事务先等锁，而不是立刻 "database is locked"。
@@ -221,3 +230,16 @@ def session_scope() -> Generator:
         raise
     finally:
         session.close()
+
+
+async def db_call(fn: Callable[..., T], /, *args, **kwargs) -> T:
+    """在独立线程里跑一段同步 DB 工作单元，把结果带回事件循环。
+
+    用法是把「一次事务」写成一个普通函数，整体传进来：
+
+        await db_call(self._persist, case_id, result)
+
+    这样 session 的创建、使用、提交、关闭全在同一线程内，满足 SQLAlchemy
+    的线程亲和约束；等待期间事件循环可以继续处理别的请求。
+    """
+    return await asyncio.to_thread(fn, *args, **kwargs)

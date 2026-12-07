@@ -3,7 +3,11 @@
 
 依赖方向：api → services → dao / graph；graph → models / RagService 接口；
 dao → db。图不 import DAO/db，DAO 不调图，FastAPI 不直接调 DAO。
-checkpointer 由 LangGraph 自管（SqliteSaver），thread_id = case_id。
+checkpointer 由 LangGraph 自管（AsyncSqliteSaver），thread_id = case_id。
+
+**装配在 lifespan 里做**：图、checkpointer、连接池都绑运行中的事件循环，
+import 期创建等于在没有循环时绑定（多 worker / 多测试循环会炸）。
+lifespan 把 Runtime 写进全局，deps 在请求期取用；没就绪时统一 503。
 """
 
 from __future__ import annotations
@@ -29,42 +33,26 @@ from fastapi.responses import JSONResponse
 from app.api.cases import router as cases_router
 from app.api.decisions import router as decisions_router
 from app.check.api import router as check_router
-from app.check.build import build_check_graph, make_checkpointer
-from app.check.service import CheckService
-from app.check.session import SqliteSessionStore
-from app.config import get_section, resolve_path
 from app.db.check_store import init_check_db
-from app.db.checkpoint import checkpointer
 from app.db.session import init_db
 from app.errors import AppError
-from app.graph.build import build_graph
-from app.llm.llm_client import LLMClient, close_shared_clients
-from app.rag.rag_service import RagService
-from app.services.case_service import CaseService
-from app.services.decision_service import DecisionService
-
-rag_service = RagService()
-llm_client = LLMClient()          # 真模型，无 key 时明确报错，不降级成 mock
-graph = build_graph(rag_service, llm_client, checkpointer)
-case_service = CaseService(graph)
-decision_service = DecisionService(graph)
-
-# 只读核对客服：独立库、独立 checkpointer、独立图。主链路不引用它。
-check_graph = build_check_graph(
-    llm_client,
-    rag_service,
-    make_checkpointer(resolve_path(get_section("check")["checkpoint_db"])),
-)
-check_service = CheckService(graph=check_graph, store=SqliteSessionStore())
+from app.runtime import aclose_runtime, build_runtime, set_runtime
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 建表是同步 DDL（毫秒级），放启动路径最前面：表不存在时后续装配无意义
     init_db()
     init_check_db()
-    yield
-    # 进程退出时收掉共享连接池，避免连接悬挂
-    close_shared_clients()
+
+    runtime = await build_runtime()
+    set_runtime(runtime)
+    try:
+        yield
+    finally:
+        # 先摘引用再关资源：关的过程中还进来的请求应该看到 503，而不是用半关的池
+        set_runtime(None)
+        await aclose_runtime(runtime)
 
 
 app = FastAPI(title="差旅报销编排演示（LangGraph）", lifespan=lifespan)

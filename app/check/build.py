@@ -11,11 +11,15 @@
 
 循环由 State 里的预算封顶，不由模型决定何时停。`need_user_input` 与
 `terminal_failed` 都在当轮结束，图里没有 interrupt，也就不需要 resume 语义。
+
+全图 async：节点一律 async def，由 `await graph.ainvoke(...)` 驱动。
+同步节点在 ainvoke 下会被丢进线程池，纯代码节点（validator/observer）白付
+一次线程切换，所以也写成 async def。checkpointer 由调用方注入
+（`app.db.checkpoint.make_checkpointer`，异步版），本模块不管连接生命周期。
 """
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Any
 
 from langgraph.graph import END, StateGraph
@@ -31,14 +35,10 @@ from app.check.nodes.validator import make_validator, route_after_validator
 from app.check.state import CheckState
 
 
-def make_checkpointer(path: str):
-    from langgraph.checkpoint.sqlite import SqliteSaver
-
-    return SqliteSaver(sqlite3.connect(path, check_same_thread=False))
-
-
 def build_check_graph(model: Any, rag: Any = None, checkpointer: Any = None):
-    assert_required_columns()          # 必需列缺失就起不来，不等到运行时返回 None
+    # 必需列缺失就起不来，不等到运行时返回 None。启动期同步执行是刻意的：
+    # 宁可挡住启动，也不要带着错 schema 对外服务。
+    assert_required_columns()
 
     graph = StateGraph(CheckState)
     graph.add_node("understand", make_understand(model))

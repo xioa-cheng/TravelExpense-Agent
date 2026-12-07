@@ -84,20 +84,32 @@ def doc_to_clause(doc: LangSmithDoc) -> Clause:
 
 
 class LLMClient(Protocol):
-    """真模型客户端接口：图只认 chat/chat_json，不 import 具体实现、不碰 key。
+    """真模型客户端接口：图只认异步三件套，不 import 具体实现、不碰 key。
 
-    chat 返回纯文本；chat_json 返回 JSON 对象（供 N3 ReAct 解析工具调用意图）。
+    achat 返回纯文本；achat_json 返回 JSON 对象（供意图分类/计划补全）；
+    achat_with_tools 返回 tool_calls（供 N3 手写 ReAct 选工具）。
+    图里的节点全是 async，所以协议只声明异步方法——同步实现不满足这个协议，
+    误把同步客户端注入图里会在类型层就被挡住。
     """
 
-    def chat(self, messages: list[dict], *, temperature: float = 0.0) -> str:
+    async def achat(self, messages: list[dict], *, temperature: float = 0.0) -> str:
         ...
 
-    def chat_json(self, messages: list[dict], *, temperature: float = 0.0) -> dict:
+    async def achat_json(self, messages: list[dict], *, temperature: float = 0.0) -> dict:
+        ...
+
+    async def achat_with_tools(
+        self, messages: list[dict], tools: list[dict], *, temperature: float = 0.0
+    ) -> dict:
         ...
 
 
 class RagService(Protocol):
-    """RAG 只读接口：explain_rule / N5.retrieve_pending_rule 调 search。
+    """RAG 只读接口：explain_rule / N5.retrieve_pending_rule / search_policy 调 search。
+
+    **刻意保持同步**：检索全程在进程内（hash 向量 + sqlite-vec + BM25 + rerank），
+    没有网络等待，是 CPU 密集而非 I/O 等待。改成 async 只会多一次线程切换，
+    拿不到任何并发收益；真正的异步收益在模型调用那一侧。
 
     search 返回 LangSmith Document 列表（Trace 里显示 Retriever 视图），
     调用方用 doc_to_clause() 转回 Clause 再读属性。

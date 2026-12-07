@@ -7,7 +7,7 @@ from app.graph.tools._common import call_llm
 from app.models.schemas import LLMClient
 
 
-def check_duplicate(
+async def check_duplicate(
     state: ReimbursementState, ctx: dict, llm: LLMClient | None = None, **kwargs
 ) -> str:
     """精确比对先行；有疑点且模型可用时才做语义比对（C004）。
@@ -20,7 +20,7 @@ def check_duplicate(
         return precise
     if llm is None:
         return f"{precise}；语义比对：未执行（模型不可用）"
-    semantic = call_llm(
+    semantic = await call_llm(
         ctx, llm, "N3.check_duplicate", "语义相似度比对（C004）",
         messages=[
             {"role": "system", "content": "你是票据查重助手。只判断两段描述是否指向同一笔费用，一句话回答，不要下报销结论。"},

@@ -5,18 +5,23 @@
 
 ① 状态边界：当前卡在哪个节点、该由谁作答，只认 checkpointer 的 interrupt 载荷，
    不认请求体。不一致就拒绝（409/403），绝不让"请求说 N8"写进留痕。
-② 幂等边界：每次提问有一个票据 `ask_id`（节点 + 图步数），落到唯一索引上。
+② 幂等边界：每次提问有一个票据 `ask_id`（节点 + 图步数 + 岗位），落到唯一索引上。
    同一票据第二次到达 = 上次 resume 失败后的重试 → 不重复留痕，直接 resume。
 ③ 身份边界：操作人来自请求头的工号，写进 human_decision 与 case_event。
 
 事务顺序：① 先写人工决定（独立事务，图失败也保留）→ ② 再 resume 图（不占
 DB 事务）→ ③ 再写图输出。图执行可能 interrupt 暂停很久，不能占着 DB 事务。
 thread_id = case_id，图状态由 checkpointer 持久化，服务重启后仍可 resume。
+
+异步约束与 CaseService 一致：图用 `ainvoke` / `aget_state`，DB 片段写成同步
+`_xxx` 私有方法交给 `db_call`。resume 只在 `_resume()` 一处发生——
+既是唯一的观测点，也是测试里唯一需要替换的地方。
 """
 
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
@@ -28,7 +33,7 @@ from app.dao.human_decision_dao import SqlHumanDecisionDAO
 from app.dao.pending_issue_dao import SqlPendingIssueDAO
 from app.dao.rag_trace_dao import SqlRagTraceDAO
 from app.dao.tool_trace_dao import SqlToolTraceDAO
-from app.db.session import session_scope
+from app.db.session import db_call, session_scope
 from app.errors import AlreadyAnswered, CaseNotFound, NoActiveAsk, RoleMismatch, StateConflict
 from app.models.case import (
     CaseRecord,
@@ -50,12 +55,12 @@ class DecisionService:
     def __init__(self, graph: CompiledStateGraph):
         self.graph = graph
 
-    def submit(self, case_id: str, req: DecisionRequest, actor: Viewer) -> CaseResponse:
-        case = self._load_case(case_id)
+    async def submit(self, case_id: str, req: DecisionRequest, actor: Viewer) -> CaseResponse:
+        case = await db_call(self._load_case, case_id)
         config = CaseService.config(case_id)
 
         # ---- ① 状态边界：图状态是唯一权威 --------------------------------
-        snapshot = self.graph.get_state(config)
+        snapshot = await self.graph.aget_state(config)
         if not snapshot.values or not snapshot.tasks:
             raise NoActiveAsk(
                 f"单据 {case_id} 当前没有待答问题（状态：{case.status}）",
@@ -90,6 +95,30 @@ class DecisionService:
 
         # ---- ② 幂等边界：一张票一份答案 ----------------------------------
         audit_payload = dict(pending.get("payload", {}))
+        await db_call(self._record_decision, case_id, req, actor, pending, expected, audit_payload)
+
+        # ---- ②' resume 图（不占 DB 事务；图不碰 DB）----------------------
+        result = await self._resume(
+            config, {"action": req.action, "fields": fields, "note": req.note}
+        )
+
+        # ---- ③ 写图输出（留痕、N3 工具轨迹、RAG 证据、N5 未决事项）--------
+        await db_call(self._persist_result, case_id, result, pending, req, actor)
+
+        return CaseService._response(case_id, result)
+
+    async def _resume(self, config: dict, payload: dict[str, Any]) -> dict:
+        """恢复图的唯一入口：await 期间事件循环继续服务其它请求。"""
+        return await self.graph.ainvoke(Command(resume=payload), config)
+
+    # ------------------------------------------------------------------
+    # 内部（同步事务片段，统一由 db_call 放进线程执行）
+    # ------------------------------------------------------------------
+    def _record_decision(
+        self, case_id: str, req: DecisionRequest, actor: Viewer,
+        pending: dict, expected: dict, audit_payload: dict,
+    ) -> None:
+        """写一条人工决定；同一票据的重复答案在这里被唯一索引挡下。"""
         with session_scope() as session:
             dao = SqlHumanDecisionDAO(session)
             try:
@@ -113,13 +142,9 @@ class DecisionService:
                 logger.warning("重复提交同一提问（视为 resume 重试）: %s %s",
                                case_id, expected["ask_id"])
 
-        # ---- ②' resume 图（不占 DB 事务；图不碰 DB）----------------------
-        result = self.graph.invoke(
-            Command(resume={"action": req.action, "fields": fields, "note": req.note}),
-            config,
-        )
-
-        # ---- ③ 写图输出（留痕、N3 工具轨迹、RAG 证据、N5 未决事项）--------
+    def _persist_result(
+        self, case_id: str, result: dict, pending: dict, req: DecisionRequest, actor: Viewer,
+    ) -> None:
         with session_scope() as session:
             SqlCaseDAO(session).update_status(case_id, **CaseService.case_fields(result))
             if result.get("tool_trace"):
@@ -156,8 +181,6 @@ class DecisionService:
                 payload={"note": req.note},
             ))
 
-        return CaseService._response(case_id, result)
-
     def _load_case(self, case_id: str) -> CaseRecord:
         with session_scope() as session:
             case = SqlCaseDAO(session).get(case_id)
@@ -175,6 +198,10 @@ class DecisionService:
         - 岗位：N6 会在**同一个 superstep 内**连续 interrupt 两次（部门负责人 →
           财务负责人追加），两次的 step 相同，只有岗位能把它们分开；
           N4 联合项目同理（项目负责人(P101) / 项目负责人(P102)）。
+
+        异步改造后 `metadata["step"]` 的语义不变（实测 async 下 0 → 1 递增），
+        所以票据不会因为换成 ainvoke 而漂移——这是改造前后能对同一条数据
+        给出同一个 409 的前提。
         """
         node = str(pending.get("node", ""))
         role = str(pending.get("role", ""))

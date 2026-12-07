@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
-"""CaseService：建单 + 启动图（graph.invoke），组装图输入、落图输出。
+"""CaseService：建单 + 启动图（graph.ainvoke），组装图输入、落图输出。
 
 不写 SQL、不判断流程分支、不写节点逻辑；事务边界在 Service。
 thread_id = case_id，checkpointer 由 LangGraph 自管。
+
+异步约定：对外方法 async，图用 `ainvoke`；需要读写的 DB 片段写成同步
+`_xxx` 私有方法，整体通过 `db_call` 丢到线程里跑（session 与线程绑定）。
+读代码时可以按「await 的部分是等待，下划线部分是事务」这条线来读。
 
 建单幂等三层：
 ① 先查（客户端指定单号且已存在 → 409，给友好提示）
@@ -18,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from app.dao.case_dao import SqlCaseDAO
 from app.dao.event_dao import SqlEventDAO
 from app.dao.interfaces import CaseDAO, EventDAO
-from app.db.session import session_scope
+from app.db.session import db_call, session_scope
 from app.errors import DuplicateCase, IdAllocationFailed
 from app.graph.state import NODE_STATUS
 from app.models.case import CaseRecord, CaseResponse, EventRecord, PendingView, SubmitRequest
@@ -41,12 +45,12 @@ class CaseService:
     def config(case_id: str) -> dict:
         return {"configurable": {"thread_id": case_id}}
 
-    def submit(self, req: SubmitRequest, actor: Viewer) -> CaseResponse:
-        """建单 → 组装图输入 → invoke → 落库 → 返回 pending/结果。"""
-        if req.case_id and self._exists(req.case_id):
+    async def submit(self, req: SubmitRequest, actor: Viewer) -> CaseResponse:
+        """建单 → 组装图输入 → ainvoke → 落库 → 返回 pending/结果。"""
+        if req.case_id and await db_call(self._exists, req.case_id):
             raise DuplicateCase(f"单据 {req.case_id} 已存在", case_id=req.case_id)
 
-        case_id = self._create_case(req, actor)
+        case_id = await db_call(self._create_case, req, actor)
 
         # 组装图输入（Service 读 DAO/请求 → 领域对象，不把 ORM 实体传给图）
         initial_state = {
@@ -61,11 +65,16 @@ class CaseService:
             "trace": ["START"],
         }
 
-        result = self.graph.invoke(initial_state, self.config(case_id))
-        self._persist(case_id, result)
+        # 模型等待期（N3 最多 4 轮 + N5 一次）在这里让出事件循环：
+        # 同一个 worker 上可以同时挂多笔建单，不会被一笔的模型调用卡住
+        result = await self.graph.ainvoke(initial_state, self.config(case_id))
+        await db_call(self._persist, case_id, result)
         return self._response(case_id, result)
 
-    def get(self, case_id: str) -> CaseResponse | None:
+    async def get(self, case_id: str) -> CaseResponse | None:
+        return await db_call(self._get, case_id)
+
+    def _get(self, case_id: str) -> CaseResponse | None:
         with session_scope() as session:
             case = self.CaseDAO(session).get(case_id)
             if case is None:
@@ -82,7 +91,7 @@ class CaseService:
             )
 
     # ------------------------------------------------------------------
-    # 内部
+    # 内部（同步事务片段，统一由 db_call 放进线程执行）
     # ------------------------------------------------------------------
     def _exists(self, case_id: str) -> bool:
         with session_scope() as session:

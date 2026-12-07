@@ -63,9 +63,9 @@ def _finding(check_id: str, severity: str, title: str, detail: str) -> dict:
     return {"check_id": check_id, "severity": severity, "title": title, "detail": detail}
 
 
-def check_rules(ctx: ToolContext, case_no: str) -> ToolResult:
+async def check_rules(ctx: ToolContext, case_no: str) -> ToolResult:
     try:
-        data = load_case(ctx.viewer, case_no)
+        data = await load_case(ctx.viewer, case_no)
     except Unavailable:
         return unavailable(case_no)
 
@@ -114,7 +114,7 @@ def check_rules(ctx: ToolContext, case_no: str) -> ToolResult:
     else:
         summary = "无可用判定记录，规则核查未完成"
 
-    ref = evidence.record(
+    ref = await evidence.record(
         run_id=ctx.run_id, tool="check_rules", case_no=case_no, kind="rules",
         summary=summary,
         payload={"case_no": case_no, "parsed": parsed, "findings": findings,

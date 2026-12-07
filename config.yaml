@@ -14,6 +14,8 @@ llm:
   timeout: 60.0                         # 单次请求超时（秒）
   max_retries: 3                        # 网络抖动重试次数
   retry_backoff: 0.5                    # 退避基数（秒），指数增长
+  max_concurrency: 32                   # 进程内同时在飞的模型请求上限（<=0 不限）
+                                        # 突发 fan-out 会把上游打成 429，留一道闸门
   max_rounds: 4                         # N3 手写 ReAct 轮数上限（规格 3—4）
   explain_rule_chars: 160               # explain_rule 结果回给模型的压缩上限（完整版仍落审计）
 
@@ -61,6 +63,8 @@ check:                                  # 只读核对客服（app/check），�
   checkpoint_db: checkpoint_check.db    # 图工作记忆，thread_id = run_id
   policy_final_k: 3                     # 制度问答返回条款片段数
   session_ttl_minutes: 120              # 短期记忆有效期，过期视为新会话（有消息就续期）
+  act_concurrency: 4                    # 单轮计划内并发执行的工具数（<=1 即串行）
+                                        # 读多写少：并发吃重叠，压住是为了不挤爆 cs.db 的写
   budget:                               # 每轮 run 的硬预算，进 State 不进全局
     replan: 2                           # 重规划轮数
     tool_calls: 12                      # 单轮工具调用总数

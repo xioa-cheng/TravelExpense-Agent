@@ -27,7 +27,7 @@ HELP = (
 
 
 def make_answer(model: Any) -> Callable[[dict], dict]:
-    def answer(state: dict) -> dict:
+    async def answer(state: dict) -> dict:
         if state.get("answer_text"):                 # 追问路径：Understand 已经写好话术
             return {"trace": [note("answer", "clarify", "追问并结束本轮")]}
 
@@ -67,7 +67,7 @@ def make_answer(model: Any) -> Callable[[dict], dict]:
         trace = [note("answer", "render", f"cases={len(facts['cases'])} findings={len(facts['rules'])}")]
         if ok and model is not None:
             try:
-                narrative = model.chat(ctx_answer(brief_facts(facts), refs, clauses)).strip()
+                narrative = (await model.achat(ctx_answer(brief_facts(facts), refs, clauses))).strip()
                 trace.append(note("answer", "llm_narrative", f"{len(narrative)} chars"))
             except Exception as exc:
                 trace.append(note("answer", "llm_failed", type(exc).__name__))

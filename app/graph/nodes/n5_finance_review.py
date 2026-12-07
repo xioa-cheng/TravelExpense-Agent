@@ -26,7 +26,7 @@ def _yuan(cents: int) -> str:
     return f"{cents / 100:.2f}"
 
 
-def n5_compute(state: ReimbursementState, rag: RagService, llm: LLMClient) -> dict:
+async def n5_compute(state: ReimbursementState, rag: RagService, llm: LLMClient) -> dict:
     """N5a 计算节点：五步固定流程（RAG + LLM），不 interrupt。
 
     拆出 interrupt 的目的同 N3：resume 只重放含 interrupt 的节点，
@@ -47,7 +47,7 @@ def n5_compute(state: ReimbursementState, rag: RagService, llm: LLMClient) -> di
     gaps = [p for p in projects if p not in allocation]
     issues = []
     for gap in gaps:
-        basis = retrieve_pending_rule(ctx, rag, gap, llm)
+        basis = await retrieve_pending_rule(ctx, rag, gap, llm)
         # 轨迹存压缩版（与 N3 同一套策略）；gap_basis 保留完整依据给项目负责人看
         process_rag_basis(basis, "N5.retrieve_pending_rule", ctx)
         issues.append({
@@ -67,7 +67,7 @@ def n5_compute(state: ReimbursementState, rag: RagService, llm: LLMClient) -> di
         f"缺件 {'、'.join(state.get('missing_documents') or ()) or '无'}；"
         f"未决事项 {len(issues)} 项（{issue_text}）"
     )
-    step5 = call_llm(
+    step5 = await call_llm(
         ctx, llm, "N5.finance_review", "第5步组织可读文本（边界句代码强制拼入）",
         messages=[
             {"role": "system", "content": (
@@ -100,7 +100,7 @@ def n5_compute(state: ReimbursementState, rag: RagService, llm: LLMClient) -> di
     }
 
 
-def n5_confirm(state: ReimbursementState) -> dict:
+async def n5_confirm(state: ReimbursementState) -> dict:
     """N5b 人工卡点：只 interrupt，摘要与未决事项从 state 读（即人看到的那份）。"""
     summary = state.get("ai_review_summary", "")
     issues = state.get("pending_issues", [])

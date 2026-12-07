@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """依赖注入：Service 实例 + 请求身份，不写业务。
 
-用延迟导入避免 main ↔ deps 循环依赖：路由注册时只拿函数引用，
-真正调用时才从 main 读取已装配好的 Service 实例。
+Service 实例从 `app.runtime` 取（lifespan 装配好后写入）。改造前是
+"延迟 import main 里的全局变量"，现在多了一层显式的就绪检查：
+运行期没建好就返回 503，而不是让请求撞上一个半初始化的对象。
 
 身份边界放在这里而不是 Service 里：Service 不该知道 HTTP 头长什么样，
 它只该知道"谁在操作"。`Viewer` 就是这条边界上的载体——
@@ -16,23 +17,21 @@ from fastapi import Header
 from app.config import get_section
 from app.errors import MissingIdentity
 from app.models.scope import Viewer, normalize_role
+from app.runtime import get_runtime
 from app.services.case_service import CaseService
 from app.services.decision_service import DecisionService
 
 
-def get_case_service() -> CaseService:
-    from app.main import case_service
-    return case_service
+async def get_case_service() -> CaseService:
+    return get_runtime().case_service
 
 
-def get_decision_service() -> DecisionService:
-    from app.main import decision_service
-    return decision_service
+async def get_decision_service() -> DecisionService:
+    return get_runtime().decision_service
 
 
-def get_check_service():
-    from app.main import check_service
-    return check_service
+async def get_check_service():
+    return get_runtime().check_service
 
 
 def _require_identity() -> bool:
@@ -43,7 +42,7 @@ def _require_identity() -> bool:
         return True
 
 
-def get_actor(
+async def get_actor(
     x_employee_id: str = Header(default=""),
     x_user_id: str = Header(default=""),
     x_role: str = Header(default="employee"),

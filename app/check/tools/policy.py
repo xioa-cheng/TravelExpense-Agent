@@ -14,7 +14,7 @@ ALLOWED_TYPES = ("rule", "process", "case")
 SNIPPET_CHARS = 220
 
 
-def search_policy(ctx: ToolContext, query: str, doc_types: list[str] | None = None) -> ToolResult:
+async def search_policy(ctx: ToolContext, query: str, doc_types: list[str] | None = None) -> ToolResult:
     query = (query or "").strip()
     if not query:
         return ToolResult(ok=False, summary="检索词为空", error_class="BAD_REQUEST")
@@ -41,7 +41,7 @@ def search_policy(ctx: ToolContext, query: str, doc_types: list[str] | None = No
         return ToolResult(ok=False, summary="制度库里没有匹配到的条款", error_class="UNAVAILABLE")
 
     summary = "命中条款：" + "、".join(i["clause_no"] or i["doc_title"] for i in items)
-    ref = evidence.record(
+    ref = await evidence.record(
         run_id=ctx.run_id, tool="search_policy", case_no="", kind="policy",
         summary=summary, payload={"query": query, "doc_types": list(types or []), "items": items},
     )

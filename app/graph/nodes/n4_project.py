@@ -11,7 +11,7 @@ from langgraph.types import interrupt
 from app.graph.state import ReimbursementState, ask
 
 
-def n4(state: ReimbursementState) -> dict:
+async def n4(state: ReimbursementState) -> dict:
     projects = state.get("projects", ("P101",))
     allocation = dict(state.get("project_allocation", {}))
     for project in projects:

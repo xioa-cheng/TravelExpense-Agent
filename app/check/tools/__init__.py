@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
 """工具注册表 + 启动断言。
 
-五条断言在 import 时执行，任何一条不过就直接起不来：
+六条断言在 import 时执行，任何一条不过就直接起不来：
 
 1. `TOOL_SPECS` 与 `TOOL_REGISTRY` 完全一致（改了一处忘另一处）；
 2. 每个工具声明 `reads_only=True`（没有写工具，也没有"假装是读的写工具"）；
 3. `app/check/tools/` 下没有 DAO 写方法名、没有 Session / sqlalchemy / DAO 导入；
 4. `app/check/` 全包不 import `app.graph`（两张图互不依赖）；
-5. 规则核查的 check_id 全部落在 `R` 命名空间（与归档审计的 A1–E1 隔开）。
+5. 规则核查的 check_id 全部落在 `R` 命名空间（与归档审计的 A1–E1 隔开）；
+6. 每个工具都是协程函数（异步链路里 await 一个同步函数会静默拿到返回值或
+   直接 TypeError，两种都不好查，不如在启动时就断言）。
 
 第 3、4 条用 AST 扫，不用 grep：注释和字符串里出现这些词不该误报，
 而 `getattr(x, "update_status")` 这种写法也不该漏。
@@ -16,6 +18,8 @@
 from __future__ import annotations
 
 import ast
+import inspect
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -41,7 +45,7 @@ FORBIDDEN_IMPORTS_IN_CHECK = ("app.graph",)
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
-    fn: Callable[..., ToolResult]
+    fn: Callable[..., Awaitable[ToolResult]]
     description: str
     params: dict[str, dict] = field(default_factory=dict)
     required: tuple[str, ...] = ()
@@ -105,7 +109,9 @@ TOOL_SPECS: dict[str, ToolSpec] = {
     ),
 }
 
-TOOL_REGISTRY: dict[str, Callable[..., ToolResult]] = {name: spec.fn for name, spec in TOOL_SPECS.items()}
+TOOL_REGISTRY: dict[str, Callable[..., Awaitable[ToolResult]]] = {
+    name: spec.fn for name, spec in TOOL_SPECS.items()
+}
 
 
 def catalog() -> str:
@@ -145,6 +151,8 @@ def assert_registry() -> None:
     if set(TOOL_SPECS) != set(TOOL_REGISTRY):
         raise RuntimeError(f"工具规格与注册表不一致：{sorted(TOOL_SPECS)} vs {sorted(TOOL_REGISTRY)}")
     for spec in TOOL_SPECS.values():
+        if not inspect.iscoroutinefunction(spec.fn):
+            raise RuntimeError(f"工具 {spec.name} 不是协程函数：异步链路里只能 await 协程")
         if not spec.reads_only:
             raise RuntimeError(f"工具 {spec.name} 未声明只读：本模块不允许写工具")
         if not set(spec.required) <= set(spec.params):

@@ -32,7 +32,7 @@ def next_batch(ts: datetime | None) -> datetime | None:
     return None
 
 
-def n7(state: ReimbursementState) -> dict:
+async def n7(state: ReimbursementState) -> dict:
     # state 里的批准时间是 UTC；13:00 截单是本地墙钟规则，比较前先换成本地时间
     ts = to_local(state.get("approval_timestamp"))
     eligible = batch_eligible(ts)

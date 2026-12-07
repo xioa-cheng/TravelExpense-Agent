@@ -17,6 +17,7 @@ content 里的文本作为 thought 进轨迹供审计，不参与任何路由。
 """
 from __future__ import annotations
 
+import asyncio
 import json
 
 from langgraph.types import interrupt
@@ -83,7 +84,7 @@ def _decide_messages(material: dict, history: list[dict]) -> list[dict]:
     return messages
 
 
-def llm_decide(ctx: dict, llm: LLMClient, material: dict, history: list[dict]) -> dict:
+async def llm_decide(ctx: dict, llm: LLMClient, material: dict, history: list[dict]) -> dict:
     """ReAct 决策：function calling 返回 tool_calls；无调用/非法工具名兜底 FINISH。
 
     模型调用失败返回 action=FAILED 而不是 FINISH：FINISH 表示“Agent 判断证据够了”，
@@ -91,7 +92,7 @@ def llm_decide(ctx: dict, llm: LLMClient, material: dict, history: list[dict]) -
     """
     ctx["llm_calls"].append("N3.decide: function calling 推理选工具")
     try:
-        resp = llm.chat_with_tools(_decide_messages(material, history), TOOL_SCHEMAS, temperature=0.0)
+        resp = await llm.achat_with_tools(_decide_messages(material, history), TOOL_SCHEMAS, temperature=0.0)
     except (ValueError, RuntimeError) as exc:
         ctx["llm_calls"][-1] += f" [FAILED {type(exc).__name__}: {str(exc)[:80]}]"
         return {"action": "FAILED", "reason": f"{type(exc).__name__}: {str(exc)[:120]}"}
@@ -118,7 +119,7 @@ def llm_decide(ctx: dict, llm: LLMClient, material: dict, history: list[dict]) -
     return {"action": "CALL", "calls": calls, "thought": thought}
 
 
-def fallback_checks(
+async def fallback_checks(
     state: ReimbursementState, ctx: dict, rag: RagService, round_no: int,
     skip: set[str] | None = None,
 ) -> tuple[list[dict], str | None]:
@@ -144,11 +145,11 @@ def fallback_checks(
     for i, tool in enumerate(pending):
         try:
             if tool == "explain_rule":
-                result = TOOL_REGISTRY[tool](state, ctx, rag=rag, llm=None)
+                result = await TOOL_REGISTRY[tool](state, ctx, rag=rag, llm=None)
             elif tool == "check_duplicate":
-                result = TOOL_REGISTRY[tool](state, ctx, llm=None)
+                result = await TOOL_REGISTRY[tool](state, ctx, llm=None)
             else:
-                result = TOOL_REGISTRY[tool](state, ctx)
+                result = await TOOL_REGISTRY[tool](state, ctx)
         except Exception as exc:                    # 兜底自身失败也不能挂图
             result = f"工具执行失败：{type(exc).__name__}: {str(exc)[:200]}"
         if tool == "explain_rule" and not str(result).startswith("工具执行失败"):
@@ -163,7 +164,7 @@ def fallback_checks(
     return records, full_basis
 
 
-def format_summary(
+async def format_summary(
     ctx: dict, llm: LLMClient, material: dict, full_basis: str | None = None,
     degraded: str | None = None,
 ) -> str:
@@ -198,7 +199,7 @@ def format_summary(
     if degraded:
         advice = "模型未参与本次预检，请人工按上述事实判断"
     else:
-        advice = call_llm(
+        advice = (await call_llm(
             ctx, llm, "N3.format_summary", "生成一句话预检建议（仅供参考）",
             messages=[
                 {"role": "system", "content": (
@@ -210,7 +211,7 @@ def format_summary(
                     f"项目归属={project}；制度依据={rule_basis[:300]}"
                 )},
             ],
-        ).strip()
+        )).strip()
         advice = f"{advice}（仅供参考，选哪条路由由唐映秋决定）"
 
     lines: list[str] = []
@@ -228,7 +229,42 @@ def format_summary(
     return "\n".join(lines)
 
 
-def run_agent(
+async def _run_tool_calls(
+    state: ReimbursementState, ctx: dict, rag: RagService, llm: LLMClient,
+    calls: list[dict], seen_tools: set[str],
+) -> list[tuple[dict, str]]:
+    """一轮里的多个 tool_calls 并发执行，结果按模型给出的顺序返回。
+
+    并发只对"彼此不依赖"的调用成立：同一轮里模型选的两个工具互不知情，
+    结果都只回流给下一轮决策。串行执行时，两次等模型（explain_rule 的解释、
+    check_duplicate 的语义比对）会叠加成两倍延迟，异步之后叠不起来。
+
+    顺序仍然确定：`asyncio.gather` 的返回顺序与传入顺序一致，
+    history 与落库轨迹按模型原始顺序排列，可复算性不受影响。
+    """
+    async def one(call: dict) -> tuple[dict, str]:
+        tool, args = call["tool"], call["args"]
+        if tool in seen_tools:                 # 重复调用：省轮数，回告已有结果
+            return call, "该工具已调用过，结果见上一轮，请据此继续或结束。"
+        seen_tools.add(tool)
+        try:
+            if tool == "explain_rule":
+                result = await TOOL_REGISTRY[tool](state, ctx, rag=rag, llm=llm, **args)
+            elif tool == "check_duplicate":
+                result = await TOOL_REGISTRY[tool](state, ctx, llm=llm, **args)
+            else:
+                result = await TOOL_REGISTRY[tool](state, ctx, **args)
+        except Exception as exc:               # 工具崩了不挂图，降级成 observation
+            return call, f"工具执行失败：{type(exc).__name__}: {str(exc)[:200]}"
+        # 上下文策略统一流经点：按工具名登记处理器（当前只有 explain_rule 压缩），
+        # 工具本身不知道模型最终看到多长。去重分支不走这里，
+        # 否则会把“已调用过”的提示覆盖进 rag_trace.basis。
+        return call, process_result(tool, f"N3.{tool}", result, ctx)
+
+    return await asyncio.gather(*(one(c) for c in calls))
+
+
+async def run_agent(
     state: ReimbursementState, rag: RagService, llm: LLMClient
 ) -> tuple[str, dict]:
     """手写 ReAct 主循环：决策 → 调工具 → 结果回流，最多 max_rounds() 轮。
@@ -245,7 +281,7 @@ def run_agent(
     last_round = 1
     for round_no in range(1, max_rounds() + 1):
         last_round = round_no
-        decision = llm_decide(ctx, llm, material, history)
+        decision = await llm_decide(ctx, llm, material, history)
         if decision["action"] == "FAILED":
             # 记一条非工具轨迹：落库后审计能看到"决策在哪一轮失败、错误是什么"，
             # _decide_messages 会跳过这类记录（不在 TOOL_REGISTRY 里）。
@@ -262,29 +298,13 @@ def run_agent(
                 "thought": decision.get("thought", ""),
             })
             break
-        for call in decision["calls"]:             # 一轮可能有多个 tool_calls（并行）
-            tool, args = call["tool"], call["args"]
-            if tool in seen_tools:                 # 重复调用：省轮数，回告已有结果
-                result = "该工具已调用过，结果见上一轮，请据此继续或结束。"
-            else:
-                seen_tools.add(tool)
-                try:
-                    if tool == "explain_rule":
-                        result = TOOL_REGISTRY[tool](state, ctx, rag=rag, llm=llm, **args)
-                    elif tool == "check_duplicate":
-                        result = TOOL_REGISTRY[tool](state, ctx, llm=llm, **args)
-                    else:
-                        result = TOOL_REGISTRY[tool](state, ctx, **args)
-                except Exception as exc:           # 工具崩了不挂图，降级成 observation
-                    result = f"工具执行失败：{type(exc).__name__}: {str(exc)[:200]}"
-                if tool == "explain_rule":
-                    full_basis = result             # 完整版只给审核屏摘要
-                # 上下文策略统一流经点：按工具名登记处理器（当前只有 explain_rule
-                # 压缩），工具本身不知道模型最终看到多长。去重分支不走这里，
-                # 否则会把“已调用过”的提示覆盖进 rag_trace.basis。
-                result = process_result(tool, f"N3.{tool}", result, ctx)
+
+        pairs = await _run_tool_calls(state, ctx, rag, llm, decision["calls"], seen_tools)
+        for call, result in pairs:
+            if call["tool"] == "explain_rule" and not result.startswith("工具执行失败"):
+                full_basis = result             # 完整版只给审核屏摘要
             history.append({
-                "round": round_no, "tool": tool, "args": args,
+                "round": round_no, "tool": call["tool"], "args": call["args"],
                 "thought": decision.get("thought", ""), "result_summary": result,
                 "tool_call_id": call["tool_call_id"],
             })
@@ -292,23 +312,23 @@ def run_agent(
     # 后者虽然模型"正常返回"了，但摘要里没有任何工具证据支撑，同样属于无声降级。
     degraded: str | None = None
     if failed_reason or not seen_tools:
-        extra, fb = fallback_checks(state, ctx, rag, last_round, skip=seen_tools)
+        extra, fb = await fallback_checks(state, ctx, rag, last_round, skip=seen_tools)
         history.extend(extra)
         full_basis = full_basis or fb
         reason = f"模型决策不可用（{failed_reason}）" if failed_reason else "模型未调用任何工具"
         done = f"已按规则补查 {len(extra)} 项" if extra else "无待补查项"
         degraded = f"{reason}；{done}，AI 建议未生成"
     ctx["tool_trace"] = history
-    return format_summary(ctx, llm, material, full_basis, degraded=degraded), ctx
+    return await format_summary(ctx, llm, material, full_basis, degraded=degraded), ctx
 
 
-def n3_compute(state: ReimbursementState, rag: RagService, llm: LLMClient) -> dict:
+async def n3_compute(state: ReimbursementState, rag: RagService, llm: LLMClient) -> dict:
     """N3a 计算节点：跑 Agent 收集证据，不 interrupt。
 
     拆出 interrupt 的目的：LangGraph resume 只重放含 interrupt 的节点。
     本节点无 interrupt，人工确认时不会重跑，避免重复调模型和工具。
     """
-    summary, ctx = run_agent(state, rag, llm)
+    summary, ctx = await run_agent(state, rag, llm)
     return {
         "ai_precheck_summary": summary,
         "tool_trace": history_records(ctx),
@@ -336,7 +356,7 @@ def _parse_adjust(
     return val if 0 < val <= amount else None
 
 
-def n3_confirm(state: ReimbursementState) -> dict:
+async def n3_confirm(state: ReimbursementState) -> dict:
     """N3b 人工卡点：只 interrupt，摘要从 state 读（即人看到的那份）。
 
     resume 重放本节点时，summary 仍取 state 中第一遍写入的值，

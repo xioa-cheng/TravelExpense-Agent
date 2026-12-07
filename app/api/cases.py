@@ -18,22 +18,22 @@ router = APIRouter(prefix="/cases", tags=["cases"])
 
 
 @router.post("", response_model=CaseResponse)
-def submit_case(
+async def submit_case(
     req: SubmitRequest,
     actor: Viewer = Depends(get_actor),
     svc: CaseService = Depends(get_case_service),
 ):
     """建单并提交：返回第一个人工卡点（pending）或结果。"""
-    return svc.submit(req, actor)
+    return await svc.submit(req, actor)
 
 
 @router.get("/{case_id}", response_model=CaseResponse)
-def get_case(
+async def get_case(
     case_id: str,
     actor: Viewer = Depends(get_actor),
     svc: CaseService = Depends(get_case_service),
 ):
-    resp = svc.get(case_id)
+    resp = await svc.get(case_id)
     # 数据范围判定复用客服那一套：未知角色 → 空范围 → 查不到，而不是放开
     if resp is None or not scope_for(actor).allows(resp):
         raise HTTPException(status_code=404, detail=f"单据 {case_id} 不存在")

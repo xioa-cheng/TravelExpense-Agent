@@ -37,7 +37,7 @@ def _prev_conclusion(text: str) -> str:
 
 
 def make_understand(model: Any) -> Callable[[dict], dict]:
-    def understand(state: dict) -> dict:
+    async def understand(state: dict) -> dict:
         question = state.get("question", "")
         session = state.get("session") or {}
         prev = list((session.get("entities") or {}).get("case_nos") or [])
@@ -57,7 +57,7 @@ def make_understand(model: Any) -> Callable[[dict], dict]:
             budget, ok = take_llm(budget)
             if ok and model is not None:
                 try:
-                    draft = model.chat_json(
+                    draft = await model.achat_json(
                         ctx_understand(
                             question,
                             session.get("turns") or [],

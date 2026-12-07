@@ -4,9 +4,19 @@
 配置优先级：显式构造参数 > 环境变量 > config.yaml（llm 段）。
 密钥只读环境变量 LLM_API_KEY / DEEPSEEK_API_KEY，不进 yaml、不硬编码。
 无 key 时明确抛错——本项目已去掉 mock，不允许静默退化成假文本。
+
+同步与异步两套入口共用同一份 payload 构造与解析（`_tool_payload` /
+`_parse_tool_calls` / `_parse_json`），只是传输层不同：
+
+    achat / achat_with_tools / achat_json   ← 图节点、HTTP 请求路径（默认走这套）
+    chat  / chat_with_tools  / chat_json    ← 离线脚本、评测、自测（同步进程）
+
+两套都在进程内复用连接池，不做「一次请求一个 Client」——那是 TLS 握手与
+GIL 争用的来源（实测并发 30 时 p50 从 474ms 涨到 4198ms）。
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -17,25 +27,70 @@ import httpx
 
 from app.config import get_section
 
-# 连接复用是这里最重要的一条性能约束，不是可选项：
-# httpx.post() 每次调用都会新建 Client → 新建 SSLContext → 重新 TCP+TLS 握手。
-# 实测并发 30 时 p50 从 474ms 涨到 4198ms，全是重复握手与 GIL 争用。
-# 改成进程级共享客户端后，同一个连接被后续请求复用，延迟与并发都回到网络真实水平。
+# 连接复用是这里最重要的一条性能约束，不是可选项。
 _LIMITS = httpx.Limits(max_connections=200, max_keepalive_connections=50,
                        keepalive_expiry=30.0)
 
 
+# ---------------------------------------------------------------------------
+# 连接池：同步一份、异步每事件循环一份
+# ---------------------------------------------------------------------------
 @lru_cache(maxsize=1)
 def shared_client() -> httpx.Client:
-    """同步共享客户端（N3 手写 ReAct、摘要等同步调用共用）。"""
+    """同步共享客户端（离线脚本、评测、同步自测共用）。"""
     return httpx.Client(limits=_LIMITS, timeout=None)
 
 
+# AsyncClient 与事件循环绑定，不能跨循环共享：按 loop 缓存，
+# 退出时统一 aclose。多 worker / 多测试循环下不会互相踩。
+_ASYNC_CLIENTS: dict[int, httpx.AsyncClient] = {}
+
+
+def shared_async_client() -> httpx.AsyncClient:
+    """异步共享客户端：必须在运行中的事件循环里取用。"""
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    client = _ASYNC_CLIENTS.get(key)
+    if client is None or client.is_closed:
+        # 顺手清掉已随循环关闭的条目：测试里每个 loop 建一个，不清会一直累积
+        for stale in [k for k, c in _ASYNC_CLIENTS.items() if c.is_closed]:
+            _ASYNC_CLIENTS.pop(stale, None)
+        client = httpx.AsyncClient(limits=_LIMITS, timeout=None)
+        _ASYNC_CLIENTS[key] = client
+    return client
+
+
 def close_shared_clients() -> None:
-    """测试与进程退出时释放同步连接池。"""
+    """同步进程退出时释放同步连接池。"""
     if shared_client.cache_info().currsize:
         shared_client().close()
         shared_client.cache_clear()
+
+
+async def aclose_shared_clients() -> None:
+    """异步进程退出（FastAPI lifespan）时释放所有异步连接池。"""
+    for key, client in list(_ASYNC_CLIENTS.items()):
+        if not client.is_closed:
+            await client.aclose()
+        _ASYNC_CLIENTS.pop(key, None)
+
+
+# ---------------------------------------------------------------------------
+# 并发闸门：模型侧通常有速率上限，突发 fan-out 会把 429 打成主错误
+# ---------------------------------------------------------------------------
+_SEMAPHORES: dict[int, asyncio.Semaphore] = {}
+
+
+def _semaphore() -> asyncio.Semaphore | None:
+    """config: llm.max_concurrency（<=0 表示不限制）。按事件循环各建一个。"""
+    limit = int(get_section("llm").get("max_concurrency", 0) or 0)
+    if limit <= 0:
+        return None
+    key = id(asyncio.get_running_loop())
+    sem = _SEMAPHORES.get(key)
+    if sem is None:
+        sem = _SEMAPHORES[key] = asyncio.Semaphore(limit)
+    return sem
 
 
 class LLMClient:
@@ -59,24 +114,35 @@ class LLMClient:
                 "未配置 LLM_API_KEY（或 DEEPSEEK_API_KEY）：本项目已接入真模型，不再提供 mock 降级"
             )
 
+    # ------------------------------------------------------------------
+    # 传输层
+    # ------------------------------------------------------------------
+    @property
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+
+    def _check(self, resp: httpx.Response) -> dict:
+        """状态码 + 结构校验：两条失败路径给出可读信息，不把原始 dict 抛给上层。"""
+        if resp.status_code != 200:
+            raise RuntimeError(f"LLM 请求失败 status={resp.status_code}: {resp.text[:200]}")
+        data = resp.json()
+        try:
+            return data["choices"][0]["message"]
+        except (KeyError, IndexError) as exc:
+            raise RuntimeError(f"LLM 返回格式异常: {str(data)[:200]}") from exc
+
     def _post(self, payload: dict) -> dict:
-        """发 chat/completions，返回 choices[0].message；网络抖动重试。"""
+        """同步发 chat/completions，返回 choices[0].message；网络抖动重试。"""
         last_exc: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
             try:
                 resp = shared_client().post(
                     f"{self.base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                    headers=self._headers,
                     json=payload,
                     timeout=self.timeout,
                 )
-                if resp.status_code != 200:
-                    raise RuntimeError(f"LLM 请求失败 status={resp.status_code}: {resp.text[:200]}")
-                data = resp.json()
-                try:
-                    return data["choices"][0]["message"]
-                except (KeyError, IndexError) as exc:
-                    raise RuntimeError(f"LLM 返回格式异常: {str(data)[:200]}") from exc
+                return self._check(resp)
             except httpx.HTTPError as exc:                 # 断连/超时/代理抖动
                 last_exc = exc
                 if attempt < self.max_retries:
@@ -84,6 +150,39 @@ class LLMClient:
                     continue
         raise RuntimeError(f"LLM 网络请求失败（重试 {self.max_retries} 次）: {type(last_exc).__name__}: {str(last_exc)[:120]}")
 
+    async def _apost(self, payload: dict) -> dict:
+        """异步发 chat/completions。
+
+        与同步版的差别只有两处：连接池换成 AsyncClient、退避用 `asyncio.sleep`
+        让出事件循环。等待期间该请求不占线程，一个 worker 可以挂几百个在飞的
+        模型调用——这正是异步改造要拿到的那部分并发。
+        """
+        last_exc: Exception | None = None
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                sem = _semaphore()
+                if sem is None:
+                    resp = await shared_async_client().post(
+                        f"{self.base_url}/chat/completions",
+                        headers=self._headers, json=payload, timeout=self.timeout,
+                    )
+                else:
+                    async with sem:
+                        resp = await shared_async_client().post(
+                            f"{self.base_url}/chat/completions",
+                            headers=self._headers, json=payload, timeout=self.timeout,
+                        )
+                return self._check(resp)
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt < self.max_retries:
+                    await asyncio.sleep(self.retry_backoff * (2 ** (attempt - 1)))
+                    continue
+        raise RuntimeError(f"LLM 网络请求失败（重试 {self.max_retries} 次）: {type(last_exc).__name__}: {str(last_exc)[:120]}")
+
+    # ------------------------------------------------------------------
+    # payload / 解析（同步异步共用）
+    # ------------------------------------------------------------------
     def _tool_payload(self, payload: list[dict], tools: list[dict], temperature: float) -> dict:
         return {
             "model": self.model,
@@ -116,22 +215,9 @@ class LLMClient:
             })
         return {"content": msg.get("content") or "", "tool_calls": calls}
 
-    def chat(self, messages: list[dict], *, temperature: float = 0.0) -> str:
-        """普通对话：返回 content 文本。保留给 call_llm / format_summary 等。"""
-        msg = self._post({"model": self.model, "messages": messages, "temperature": temperature})
-        return msg.get("content") or ""
-
-    def chat_with_tools(
-        self, messages: list[dict], tools: list[dict], *, temperature: float = 0.0
-    ) -> dict:
-        """Function calling：返回 {"content": str, "tool_calls": [{id,name,arguments}]}。"""
-        return self._parse_tool_calls(
-            self._post(self._tool_payload(messages, tools, temperature))
-        )
-
-    def chat_json(self, messages: list[dict], *, temperature: float = 0.0) -> dict:
-        """调 LLM 并解析 JSON；容忍 ```json 包裹，解析失败抛错交由调用方兜底。"""
-        text = self.chat(messages, temperature=temperature)
+    @staticmethod
+    def _parse_json(text: str) -> dict:
+        """容忍 ```json 包裹；解析失败抛错交由调用方兜底。"""
         stripped = text.strip()
         fenced = re.search(r"```(?:json)?\s*(.*?)```", stripped, re.DOTALL)
         payload = fenced.group(1).strip() if fenced else stripped
@@ -142,3 +228,42 @@ class LLMClient:
         if not isinstance(result, dict):
             raise ValueError(f"LLM 返回的 JSON 不是对象: {text[:200]}")
         return result
+
+    def _chat_payload(self, messages: list[dict], temperature: float) -> dict:
+        return {"model": self.model, "messages": messages, "temperature": temperature}
+
+    # ------------------------------------------------------------------
+    # 异步入口（图节点、HTTP 路径默认用这套）
+    # ------------------------------------------------------------------
+    async def achat(self, messages: list[dict], *, temperature: float = 0.0) -> str:
+        msg = await self._apost(self._chat_payload(messages, temperature))
+        return msg.get("content") or ""
+
+    async def achat_with_tools(
+        self, messages: list[dict], tools: list[dict], *, temperature: float = 0.0
+    ) -> dict:
+        """Function calling：返回 {"content": str, "tool_calls": [{id,name,arguments}]}。"""
+        return self._parse_tool_calls(
+            await self._apost(self._tool_payload(messages, tools, temperature))
+        )
+
+    async def achat_json(self, messages: list[dict], *, temperature: float = 0.0) -> dict:
+        return self._parse_json(await self.achat(messages, temperature=temperature))
+
+    # ------------------------------------------------------------------
+    # 同步入口（离线脚本、评测、同步自测）
+    # ------------------------------------------------------------------
+    def chat(self, messages: list[dict], *, temperature: float = 0.0) -> str:
+        """普通对话：返回 content 文本。"""
+        msg = self._post(self._chat_payload(messages, temperature))
+        return msg.get("content") or ""
+
+    def chat_with_tools(
+        self, messages: list[dict], tools: list[dict], *, temperature: float = 0.0
+    ) -> dict:
+        return self._parse_tool_calls(
+            self._post(self._tool_payload(messages, tools, temperature))
+        )
+
+    def chat_json(self, messages: list[dict], *, temperature: float = 0.0) -> dict:
+        return self._parse_json(self.chat(messages, temperature=temperature))

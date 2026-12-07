@@ -76,3 +76,14 @@ class IdAllocationFailed(AppError):
     """自动取号连续撞主键，重试耗尽。"""
 
     status, code = 503, "id_allocation_failed"
+
+
+class RuntimeNotReady(AppError):
+    """运行期还没装配好（lifespan 尚未进入或已退出）。
+
+    异步改造后图、连接池、checkpointer 都在 lifespan 里创建——它们要绑在
+    运行中的事件循环上，不能在 import 期建。于是"进程起来了但还没就绪"
+    成了一个真实存在的窗口，必须显式返回 503，而不是抛 AttributeError。
+    """
+
+    status, code = 503, "runtime_not_ready"
