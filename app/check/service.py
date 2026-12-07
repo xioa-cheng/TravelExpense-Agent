@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""装配层：身份 → 会话锁 → 载入短期记忆 → 跑图 → 写回会话。
+"""装配层：身份 → 会话锁 → 载入短期记忆 → 跑图 → 写回会话 → 释放工作记忆。
 
 这里不做任何业务判断。它只负责把"一次提问"包成一个 run：
 一个 run 一个 thread_id、一份独立预算、一份 checkpoint。
@@ -9,13 +9,22 @@
         memory = await store.load()   # Redis（竖降级到 SQLite）
         final  = await graph.ainvoke()  # 模型等待期让出循环，同机其它提问继续
         await store.save()            # 双写：Redis 热存 + SQLite 冷备
+      finally: discard(run_id)        # 工作记忆用完即焚
 锁跨越了这几段 await，所以用的是"占位"而不是线程锁（见 session.py）。
 `store` 与 `lock` 都是可替换的：未配 Redis 时是 SQLite + 进程内占位，
 配了则是 RedisSessionStore + RedisSessionLock（见 redis_store.py）。
+
+**为什么要显式释放工作记忆**：客服的 thread_id 是 `run_id`，一次提问一个，
+它与主链路的 `case_id` 不是一回事——主链路要长期保存（resume 靠它找 interrupt
+位置），客服没有任何跨 run 的 resume 需求（下一轮靠短期记忆接上下文）。
+不释放的后果是每问一句就在 checkpointer 里留一份谁都读不到的 State：
+落盘版会堆成几十 MB 的死数据，内存版则是一份只增不减的字典。
+所以 run 结束就删，这不是"清理"，是把它本该有的生命周期写对。
 """
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from dataclasses import dataclass
@@ -26,6 +35,24 @@ from app.check.state import new_state
 from app.models.scope import Viewer
 
 RECURSION_LIMIT = 25
+_log = logging.getLogger(__name__)
+
+
+async def discard_run(graph: Any, run_id: str) -> None:
+    """删掉一个 run 的 checkpoint；不支持删除的后端静默跳过。
+
+    失败不往上抛：工作记忆已经不用了，删不掉只是多占一点空间，
+    没有理由让它把一次已经成功的提问变成 500。但必须留下日志——
+    悄悄删不掉的后果是内存/磁盘慢慢涨，这种问题最难查。
+    """
+    checkpointer = getattr(graph, "checkpointer", None)
+    delete = getattr(checkpointer, "adelete_thread", None)
+    if delete is None:
+        return
+    try:
+        await delete(run_id)
+    except Exception as exc:                       # 不阻断返回
+        _log.warning("释放 run %s 的工作记忆失败：%s: %s", run_id, type(exc).__name__, exc)
 
 
 @dataclass
@@ -47,26 +74,32 @@ class CheckService:
         started = time.perf_counter()
 
         # 锁键与存储键同构：同一编号在不同人手里是两个窗口，互斥也该分开
-        async with self.lock(session_key(owner, session_id)):
-            memory = await self.store.load(session_id, owner)
-            state = new_state(
-                run_id=run_id,
-                viewer={
-                    "user_id": viewer.user_id,
-                    "role": viewer.role,
-                    "employee_id": viewer.employee_id,
-                    "projects": list(viewer.projects),
-                    "display_name": viewer.display_name,
-                },
-                session_id=session_id,
-                question=question,
-                session=memory,
-            )
-            final = await self.graph.ainvoke(
-                state,
-                config={"configurable": {"thread_id": run_id}, "recursion_limit": RECURSION_LIMIT},
-            )
-            await self._save(session_id, viewer, memory, question, final)
+        try:
+            async with self.lock(session_key(owner, session_id)):
+                memory = await self.store.load(session_id, owner)
+                state = new_state(
+                    run_id=run_id,
+                    viewer={
+                        "user_id": viewer.user_id,
+                        "role": viewer.role,
+                        "employee_id": viewer.employee_id,
+                        "projects": list(viewer.projects),
+                        "display_name": viewer.display_name,
+                    },
+                    session_id=session_id,
+                    question=question,
+                    session=memory,
+                )
+                final = await self.graph.ainvoke(
+                    state,
+                    config={"configurable": {"thread_id": run_id}, "recursion_limit": RECURSION_LIMIT},
+                )
+                await self._save(session_id, viewer, memory, question, final)
+        finally:
+            # 放在锁外面：抢锁失败（SessionBusy）时也要收掉这个 run_id 的痕迹。
+            # 虽然抢锁失败时图还没跑、根本没有 checkpoint，删一次是 no-op，
+            # 但"由同一处收尾"比"某些分支记得收尾"更难写错。
+            await discard_run(self.graph, run_id)
 
         facts = final.get("answer_facts") or {}
         return {

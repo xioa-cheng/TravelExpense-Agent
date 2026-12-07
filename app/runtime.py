@@ -11,9 +11,15 @@
     RagService（读离线索引，任何一步之前先失败最好）
       → LLMClient（无 key 直接抛，不降级）
       → Redis（连不上只降级，不阻塞启动：客服是旁路功能）
-      → 主链路 checkpointer + 图 + Service
-      → 客服 checkpointer（独立库）+ 图 + Service
+      → 主链路 checkpointer（落盘，resume 依赖）+ 图 + Service
+      → 客服图 + Service（**不落盘**：State 只活一个 run，见 check/build.py）
 关闭顺序相反：先关图（checkpointer），再关 HTTP 连接池，最后关 Redis。
+
+两个 checkpointer 的取舍不同，值得记一句：
+- 主链路 `thread_id=case_id`，一张单可能挂起几天等人批，**必须落盘**，
+  否则重启后 pending 全部丢失、单据再也推不动；
+- 客服 `thread_id=run_id`，问完就结束，**必须不落盘**，否则只增不减。
+  这不是配置差异，是两种不同的数据生命周期，所以两者用的不是同一个类。
 
 Redis 的装配位置刻意在 Service 之前：`CheckService` 的 store 与 lock 是构造参数，
 换后端只影响这两行，业务代码（app/check/service.py）一个字不用改。
@@ -37,7 +43,7 @@ from app.check.redis_store import (
 )
 from app.check.service import CheckService
 from app.check.session import SqliteSessionStore, session_lock
-from app.config import get_section, resolve_path
+from app.config import get_section
 from app.db.checkpoint import aclose_checkpointer, make_checkpointer
 from app.db.config import CHECKPOINT_DB
 from app.errors import RuntimeNotReady
@@ -133,11 +139,10 @@ async def build_runtime() -> Runtime:
     main_checkpointer = await make_checkpointer(CHECKPOINT_DB)
     graph = build_graph(rag, llm, main_checkpointer)
 
-    # 只读核对客服：独立库、独立 checkpointer、独立图。主链路不引用它。
-    check_checkpointer = await make_checkpointer(
-        str(resolve_path(get_section("check")["checkpoint_db"]))
-    )
-    check_graph = build_check_graph(llm, rag, check_checkpointer)
+    # 只读核对客服：独立图，checkpointer 由图内部默认给内存版。
+    # 这里刻意不传 checkpointer —— 客服不存在"重启后接着跑"的场景，
+    # 落盘只会把 run 级别的临时 State 变成永久数据（见 check/build.py）。
+    check_graph = build_check_graph(llm, rag)
 
     return Runtime(
         rag=rag,
@@ -148,18 +153,20 @@ async def build_runtime() -> Runtime:
         check_graph=check_graph,
         check_service=CheckService(graph=check_graph, store=store, lock=lock),
         main_checkpointer=main_checkpointer,
-        check_checkpointer=check_checkpointer,
+        check_checkpointer=check_graph.checkpointer,
         redis=redis_client,
         memory_backend=backend,
     )
 
 
 async def aclose_runtime(runtime: Runtime | None) -> None:
-    """逆序释放：先关 checkpoint 连接，再关 HTTP 连接池与 Redis。"""
+    """逆序释放：先关 checkpoint 连接，再关 HTTP 连接池与 Redis。
+
+    客服的 InMemorySaver 没有连接可关（数据在进程内存里），因此不在这里处理。
+    """
     if runtime is None:
         return
     await aclose_checkpointer(runtime.main_checkpointer)
-    await aclose_checkpointer(runtime.check_checkpointer)
     await aclose_shared_clients()
     await aclose_redis(runtime.redis)
 

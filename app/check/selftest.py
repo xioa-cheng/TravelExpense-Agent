@@ -24,11 +24,10 @@ import time
 from sqlalchemy import text
 
 from app.check.build import build_check_graph
-from app.db.checkpoint import aclose_checkpointer, make_checkpointer
 from app.check.gateway import load_case
 from app.check.service import CheckService
 from app.check.session import SqliteSessionStore, session_key, session_lock
-from app.config import get_section, resolve_path
+from app.config import get_section
 from app.db.check_store import connect, init_check_db
 from app.db.readonly import ro_session_scope
 from app.models.scope import Viewer
@@ -36,9 +35,6 @@ from app.models.scope import Viewer
 FULL = Viewer(user_id="u-audit", role="财务审核员", employee_id="E900")
 EMP = Viewer(user_id="u-emp", role="员工", employee_id="E001")
 
-# 进程退出前必须关掉的资源：aiosqlite 的工作线程不是 daemon，
-# 不关就会卡在解释器关停阶段（现象是"测试全跑完但进程不退出"）。
-_CLOSERS: list = []
 _REDIS: list = []
 TEST_PREFIX = "cs:test:"
 
@@ -161,11 +157,8 @@ async def main(argv: list[str] | None = None) -> int:
         from app.rag.rag_service import RagService
         rag = RagService()
 
-    checkpointer = await make_checkpointer(
-        str(resolve_path(get_section("check")["checkpoint_db"]))
-    )
-    _CLOSERS.append(checkpointer)
-    graph = build_check_graph(model, rag, checkpointer)
+    # 客服图自带内存 checkpointer：State 只活一个 run，不需要落盘（见 check/build.py）
+    graph = build_check_graph(model, rag)
     store, lock = await _memory_backends(args.memory)
     svc = CheckService(graph=graph, store=store, lock=lock)
 
@@ -322,6 +315,25 @@ async def main(argv: list[str] | None = None) -> int:
         (row["prev_evidence_ids"] if row else "无行")[:40],
     )
 
+    # 15. 工作记忆用完即焚：内存 saver 不落盘，但仍然会按 thread_id 攒字典，
+    #     所以"没写到磁盘"不等于"没泄漏"。这里验的是 run 结束后真的被删掉了。
+    #     先数 storage 再 aget_state —— 后者会为不存在的 thread 建一个空槽位，
+    #     先数就不会被自己的探测动作污染。
+    storage = getattr(svc.graph.checkpointer, "storage", None)
+    live = {tid: snap for tid, snap in (storage or {}).items() if snap}
+    checker.check(
+        "checkpointer 不随提问累积",
+        len(live) == 0,
+        f"{len(live)} 个有内容的 thread" if storage is not None else "该后端不暴露 storage",
+    )
+
+    snap = await svc.graph.aget_state({"configurable": {"thread_id": out["run_id"]}})
+    checker.check(
+        "run 结束后工作记忆已释放",
+        not snap.values,
+        f"残留字段 {list(snap.values)}" if snap.values else "已空",
+    )
+
     avg = sum(tool_calls) / max(1, len(tool_calls))
     checker.check("平均工具调用 ≤5", avg <= 5, f"{avg:.1f} 次/轮")
 
@@ -330,13 +342,15 @@ async def main(argv: list[str] | None = None) -> int:
 
 
 async def _run(argv: list[str] | None = None) -> int:
-    """外壳只做两件事：无论测试怎么结束，都把 checkpointer 与 Redis 连接关掉，
-    并清掉本次写在 `cs:test:` 下的键（不把测试会话留在真实库里）。"""
+    """外壳只做一件事：跑完关掉 Redis 连接，并清掉本次写在 `cs:test:` 下的键
+    （不把测试会话留在真实库里）。
+
+    客服 checkpointer 已是纯内存版，没有连接需要关，也就没有"不关会卡住解释器
+    关停"的问题——那条 `_CLOSERS` 机制随客服改内存后一并去掉了。
+    """
     try:
         return await main(argv)
     finally:
-        for checkpointer in _CLOSERS:
-            await aclose_checkpointer(checkpointer)
         for client in _REDIS:
             from app.check.redis_store import aclose_redis
 

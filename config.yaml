@@ -69,7 +69,7 @@ redis:                                  # 客服短期记忆 + 跨进程会话�
 
 check:                                  # 只读核对客服（app/check），旁路，不写业务库
   db: cs.db                             # 独立库：evidence / trace / session
-  checkpoint_db: checkpoint_check.db    # 图工作记忆，thread_id = run_id
+  legacy_checkpoint_db: checkpoint_check.db   # 历史遗留：客服工作记忆已改内存版，此项只给归档脚本定位旧库
   policy_final_k: 3                     # 制度问答返回条款片段数
   session_ttl_minutes: 120              # 短期记忆有效期，过期视为新会话（有消息就续期）
   act_concurrency: 4                    # 单轮计划内并发执行的工具数（<=1 即串行）

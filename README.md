@@ -108,7 +108,7 @@ Understand → Planner → Validator → Act → Observer → Answer → Audit
 
 | 层 | 存哪 | 内容 | 谁读 |
 |---|---|---|---|
-| 工作记忆 | `CheckState`；checkpoint 按 `run_id` 落 `checkpoint_check.db` | 意图、实体、计划、各单据结果、evidence_id、预算（只减不增） | 七节点全程 |
+| 工作记忆 | `CheckState`；**内存 checkpointer**（`InMemorySaver`），按 `run_id` 隔离，run 结束即删 | 意图、实体、计划、各单据结果、evidence_id、预算（只减不增） | 七节点全程 |
 | 短期记忆 | Redis `cs:sess:{工号\|会话号}`（热存）+ `cs.db` 的 `cs_session`（冷备，同键） | 最近 6 轮问答、已确认单号、上轮结论、上轮条款号与 evidence_id | `ctx_understand` |
 | 长期 | 只有 `cs_evidence` / `cs_trace` 留痕，**无召回路径** | 工具返回原文、节点轨迹 | 审计与排查，不进 prompt |
 
@@ -182,7 +182,7 @@ python scripts/bench_async.py --n 8         # 并发验收：串行 vs 并发
 | 模型客户端 | `achat` / `achat_json` / `achat_with_tools` | 真正的网络等待；进程级 `httpx.AsyncClient` 复用连接 |
 | RAG 检索 | **保持同步** | 全程在进程内（hash 向量 + BM25 + rerank），是 CPU 密集，async 只多一次切换 |
 | SQLAlchemy 读写 | 同步函数 + `db_call()` 丢线程 | 同步 Session 与线程绑定，整段事务必须同线程；不让它阻塞循环 |
-| checkpoint | `AsyncSqliteSaver` | 与 `ainvoke` 同一条执行路径，interrupt/resume 时序可推理 |
+| checkpoint | 主链路 `AsyncSqliteSaver` / 客服 `InMemorySaver` | 见下方"两种生命周期" |
 
 三个刻意为之的决定：
 
@@ -202,6 +202,26 @@ python scripts/bench_async.py --n 8         # 并发验收：串行 vs 并发
 实测（`scripts/bench_async.py --n 8`，单机）：8 个并发问句合计 3.4s，
 串行合计 16.6s，**4.9×**；`GET /cases` 纯 DB 读 2.0×。同会话并发被正确
 挡成 `[200, 409, 409]`。
+
+### 两种归还周期，两个 checkpointer
+
+主链路和客服的 `thread_id` 语义不同，这决定了它们不该用同一种 checkpointer：
+
+| | 主链路 | 客服 |
+|---|---|---|
+| `thread_id` | `case_id`（一张单一个线程） | `run_id`（一次提问一个） |
+| 寿命 | 几天到几个月，等人工批 | 几秒到几十秒 |
+| 重启后要接上吗 | **要**（否则 pending 全丢，单据再也推不动） | 不要（下一轮靠短期记忆接上下文） |
+| 结论 | `AsyncSqliteSaver` 落盘 | `InMemorySaver`，run 结束 `adelete_thread` |
+
+客服那一侧"内存 saver 但显式删线程"是必须成对出现的：`InMemorySaver` 依然按
+`thread_id` 攒字典，只换存储不删，泄漏只是从磁盘挪到了内存。加了两条断言看着它
+（`checkpointer 不随提问累积`、`run 结束后工作记忆已释放`）。
+
+代价说清楚：丢掉 checkpoint 后，**崩溃现场的完整 State 不再可得**。留下的是
+`cs_trace`（每节点 node/action/detail）与 `cs_evidence`（工具返回快照，工具一执行完
+就落盘），定位"哪一步答错了"够用；要逐字段复现某个中间态则不够。这个取舍是有意的
+——客服每个 run 的 State 只有几十 KB，但一年几万次提问就是 GB 级死数据。
 
 ## 短期记忆与 Redis
 
@@ -228,9 +248,30 @@ python scripts/bench_async.py --n 8         # 并发验收：串行 vs 并发
 3. **锁要续租。** 一次 run 可能跑几十秒，固定 TTL 会让锁中途失效。持有期间每 1/3 TTL
    续一次，进程崩了才靠完整 TTL 自动解锁。
 
-**这不等于"可以多副本了"。** 锁跨进程了，但工作记忆仍是 `AsyncSqliteSaver`
-（本地文件，跨进程不能共享）。真要横向扩，下一步是 checkpointer 换 Postgres，
-否则第二个副本读不到第一个副本的 interrupt 位置。
+**客服侧的多副本前置条件已经齐了，主链路还没。** 客服要跨副本共享的三样东西
+——短期记忆、会话互斥、`cs_evidence`/`cs_trace`——前两个已在 Redis，第三个是共享
+SQLite 文件；工作记忆本来就只活一个 run（一整个 run 在一个副本里跑完），不需要跨。
+所以客服可以横向扩。
+
+真正的阻塞在主链路：`thread_id=case_id` 的 checkpoint 必须落盘且被所有副本读到，
+否则 A 副本上挂起等批的单据，B 副本 resume 时找不到 interrupt 位置。这一步只能
+把 `AsyncSqliteSaver` 换成 Postgres。在那之前，主链路仍是单副本。
+
+## 运维：checkpoint 回收
+
+LangGraph 的 saver 只写不删。主链路 `thread_id=case_id`，单据走完流程之后那些
+superstep 历史再也不会被读，但会一直留着。回收用 `scripts/prune_checkpoints.py`：
+
+```bash
+python scripts/prune_checkpoints.py                    # 干跑：看能删什么、为什么留
+python scripts/prune_checkpoints.py --apply --vacuum   # 真删 + 压缩文件
+python scripts/prune_checkpoints.py --apply --days 7   # 终态单据的翻查窗口收到 7 天
+python scripts/prune_checkpoints.py --legacy-check --apply   # 归档旧的客服 checkpoint 库
+```
+
+删除规则只有两条，都很保守：**业务库里查不到的单据**（调试残留，永远 resume 不到），
+以及**「已付款」且超过 `--days` 天没动静**的单据。非终态一律保留——那里面可能正挂着
+等人工批的 interrupt，删掉单据就再也推不动了。SQLite 删行不缩文件，所以要 `--vacuum`。
 
 ## 单点调试与评测
 
@@ -256,7 +297,8 @@ python -m evaluation.run_ramp_up       # 爬坡集
 | 语义召回弱 | 索引是离线 hash 桶（128 维），同义改写问法召回不准 | 换 bge-m3 之类的 embedding，`index.model_id` 段改完必须 `--rebuild` |
 | 并发写受限 | 单机 SQLite，写密集会抢锁 | 换 PostgreSQL，`DATABASE_URL` 已经支持，SQL 不用改 |
 | 无真实组织架构 | 身份与数据范围是本地模拟（`models/scope.py`） | 接 SSO，`scope_for()` 的签名可保持不变 |
-| 客服锁跨进程但工作记忆不跨 | 会话互斥已经是 Redis（`SET NX EX` + 续租），checkpoint 仍是本地 `AsyncSqliteSaver` | checkpointer 换 Postgres 才谈得上多副本；换完再改 `CHECKPOINT_DB` 一行 |
+| 主链路单副本 | `case_id` 的 checkpoint 是本地 `AsyncSqliteSaver`，第二个副本读不到 A 副本上挂起的 interrupt | checkpointer 换 Postgres（`PostgresSaver`），换完主链路才能横向扩；客服侧已无此限制 |
+| checkpoint 只写不删 | LangGraph 的 saver 没有自动回收 | `scripts/prune_checkpoints.py`：孤儿线程 + 超期终态单据，默认干跑，`--apply --vacuum` 才真删。建议每周跑一次 |
 | 单实例 Redis，无密码 | 只绑 `127.0.0.1`，容器重启靠 AOF 恢复 | 生产用托管 Redis + ACL，`redis.url` 换连接串即可 |
 | 客服只能读判定结果 | N3 的三项判定从未落业务表，`check_rules` 解析的是 `human_decision.ai_summary` 历史文本；`case_attachment` 为空表 | 让 N3 把判定写进结构化列 + 开始写附件，两项核查才能实时复核 |
 | 制度无城市/职级元数据 | 索引只按 `doc_type` 过滤，`chunk` 没有 city/grade/version | 补字段并全量 rebuild，才能做"按城市职级过滤" |
