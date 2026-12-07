@@ -42,11 +42,6 @@ def _tz() -> tzinfo:
         raise
 
 
-def utc_now() -> datetime:
-    """当前 UTC 裸时间（与库里现有数据同一基准，不带 tzinfo）。"""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
 def to_utc_naive(value: str | datetime | None) -> datetime | None:
     """请求里的时间 → UTC 裸 datetime。
 

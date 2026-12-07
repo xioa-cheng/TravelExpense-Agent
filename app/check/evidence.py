@@ -59,16 +59,3 @@ def get(evidence_id: str) -> dict | None:
     if row is None:
         return None
     return {**dict(row), "payload": json.loads(row["payload"] or "{}")}
-
-
-def list_by_run(run_id: str) -> list[dict]:
-    conn = connect()
-    try:
-        rows = conn.execute(
-            "select evidence_id, tool, case_no, kind, summary from cs_evidence"
-            " where run_id=? order by created_at, evidence_id",
-            (run_id,),
-        ).fetchall()
-    finally:
-        conn.close()
-    return [dict(r) for r in rows]

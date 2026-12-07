@@ -6,7 +6,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 from app.models.case import (
-    AttachmentRecord,
     CaseRecord,
     EventRecord,
     PendingIssueRecord,
@@ -43,14 +42,6 @@ class EventDAO(ABC):
 
     @abstractmethod
     def list_by_case(self, case_id: str) -> list[EventRecord]: ...
-
-
-class AttachmentDAO(ABC):
-    @abstractmethod
-    def append_many(self, case_id: str, items: list[AttachmentRecord]) -> None: ...
-
-    @abstractmethod
-    def list_by_case(self, case_id: str) -> list[AttachmentRecord]: ...
 
 
 class PendingIssueDAO(ABC):

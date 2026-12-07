@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from app.db.session import (
-    AttachmentRow,
     CaseRow,
     EventRow,
     HumanDecisionRow,
@@ -13,7 +12,6 @@ from app.db.session import (
     ToolTraceRow,
 )
 from app.models.case import (
-    AttachmentRecord,
     CaseRecord,
     EventRecord,
     PendingIssueRecord,
@@ -66,14 +64,6 @@ def event_to_domain(row: EventRow) -> EventRecord:
     return EventRecord(
         case_id=row.case_id, event_type=row.event_type, actor_role=row.actor_role,
         actor_id=row.actor_id, payload=row.payload or {}, created_at=row.created_at,
-    )
-
-
-def attachment_to_domain(row: AttachmentRow) -> AttachmentRecord:
-    return AttachmentRecord(
-        attachment_id=row.attachment_id, case_id=row.case_id, expense_type=row.expense_type,
-        amount_cents=row.amount_cents, receipt_no=row.receipt_no, description=row.description,
-        submitted=row.submitted, file_path=row.file_path,
     )
 
 

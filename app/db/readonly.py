@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""只读连接：对话核对子系统的唯一业务库入口（从 audit-v1 tag 取回）。
+"""只读连接：对话核对子系统的唯一业务库入口。
 
 为什么不用业务 engine 只做 select：约定靠自觉，代码一改就可能写进去。
 SQLite 的 `mode=ro` 是物理拦截，实测 UPDATE/INSERT 会报

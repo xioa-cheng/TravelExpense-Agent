@@ -29,11 +29,3 @@ class HumanDecisionRecord:
     ask_id: str = ""          # 提问票据：同一次提问的幂等键
     actor_id: str = ""        # 真实操作人工号（来自请求头，不是请求体）
     created_at: datetime | None = None
-
-
-@dataclass
-class HumanDecision:
-    """Service 注入图的决定对象：对应 LangGraph Command(resume=...) 的载荷。"""
-    action: str
-    fields: dict[str, Any] = field(default_factory=dict)
-    note: str = ""

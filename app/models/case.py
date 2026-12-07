@@ -92,18 +92,6 @@ class EventRecord:
 
 
 @dataclass
-class AttachmentRecord:
-    attachment_id: str
-    case_id: str
-    expense_type: str = ""
-    amount_cents: int = 0
-    receipt_no: str | None = None
-    description: str = ""
-    submitted: bool = False
-    file_path: str = ""
-
-
-@dataclass
 class PendingIssueRecord:
     case_id: str
     issue: str
