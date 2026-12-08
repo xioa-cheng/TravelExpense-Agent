@@ -46,6 +46,11 @@ class Viewer:
     employee_id: str = ""
     projects: tuple[str, ...] = ()
     display_name: str = ""
+    # 请求头里收到的**原始角色码**，只用来回显给客户端"你发的头我收到了"。
+    # 必须单独留一份：`role` 是归一化后的中文名，而中文名到码位是**多对一**的
+    # （`auditor` 与 `finance` 都映射「财务审核员」），反查只能命中第一个——
+    # 客户端发 finance 会收到 auditor，看起来像"头没生效"。判定数据范围仍只看 `role`。
+    role_code: str = ""
 
     @property
     def is_full_access(self) -> bool:

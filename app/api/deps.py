@@ -57,9 +57,11 @@ async def get_actor(
     if _require_identity() and not employee_id:
         raise MissingIdentity("缺少 X-Employee-Id 请求头")
     projects = tuple(p.strip() for p in (x_projects or "").split(",") if p.strip())
+    role_code = (x_role or "").strip()
     return Viewer(
         user_id=(x_user_id or employee_id).strip(),
         role=normalize_role(x_role) or "员工",
         employee_id=employee_id,
         projects=projects,
+        role_code=role_code or "employee",
     )

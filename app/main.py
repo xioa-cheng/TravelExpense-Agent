@@ -27,10 +27,12 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.cases import router as cases_router
 from app.api.decisions import router as decisions_router
+from app.api.meta import router as meta_router
 from app.check.api import router as check_router
 from app.db.check_store import init_check_db
 from app.db.session import init_db
@@ -61,6 +63,19 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="差旅报销编排演示（LangGraph）", lifespan=lifespan)
+
+# 前端直连（不做 Vite 代理）：演示时能让"跨域配置生效"这件事本身可见可验，
+# 顺手也证明身份是靠自定义头传的——预检请求里能直接看到 X-Role。
+# 只放行本地两个源：演示用的东西不该默认对全网开放。
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Employee-Id", "X-User-Id", "X-Role", "X-Projects"],
+)
+
+app.include_router(meta_router)
 app.include_router(cases_router)
 app.include_router(decisions_router)
 app.include_router(check_router)

@@ -42,6 +42,7 @@ async def viewer_from_headers(
         role=role,
         employee_id=x_employee_id,
         projects=projects,
+        role_code=(x_role or "").strip(),
     )
 
 

@@ -16,17 +16,36 @@ thread_id = case_id，checkpointer 由 LangGraph 自管。
 
 from __future__ import annotations
 
+import asyncio
+
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.exc import IntegrityError
 
 from app.dao.case_dao import SqlCaseDAO
 from app.dao.event_dao import SqlEventDAO
-from app.dao.interfaces import CaseDAO, EventDAO
+from app.dao.interfaces import CaseDAO, EventDAO, RagTraceDAO, ToolTraceDAO
+from app.dao.rag_trace_dao import SqlRagTraceDAO
+from app.dao.tool_trace_dao import SqlToolTraceDAO
 from app.db.session import db_call, session_scope
 from app.errors import DuplicateCase, IdAllocationFailed
 from app.graph.state import NODE_STATUS
-from app.models.case import CaseRecord, CaseResponse, EventRecord, PendingView, SubmitRequest
-from app.models.scope import Viewer
+from app.models.case import (
+    CaseListItem,
+    CaseListResponse,
+    CaseRecord,
+    CaseResponse,
+    EventItem,
+    EventRecord,
+    PendingView,
+    RagHitItem,
+    RagTraceItem,
+    SubmitRequest,
+    TodoItem,
+    TodoResponse,
+    ToolTraceItem,
+    TracesResponse,
+)
+from app.models.scope import CaseScope, Viewer, scope_for
 from app.observability import MAIN, agent_context, graph_config
 from app.timeutil import iso_local
 
@@ -37,10 +56,14 @@ class CaseService:
         graph: CompiledStateGraph,
         case_dao: type[CaseDAO] = SqlCaseDAO,
         event_dao: type[EventDAO] = SqlEventDAO,
+        tool_trace_dao: type[ToolTraceDAO] = SqlToolTraceDAO,
+        rag_trace_dao: type[RagTraceDAO] = SqlRagTraceDAO,
     ):
         self.graph = graph
         self.CaseDAO = case_dao
         self.EventDAO = event_dao
+        self.ToolTraceDAO = tool_trace_dao
+        self.RagTraceDAO = rag_trace_dao
 
     @staticmethod
     def config(case_id: str, *, actor: Viewer | None = None, action: str = "submit") -> dict:
@@ -110,7 +133,177 @@ class CaseService:
                 employee_id=case.employee_id,
                 tentative_project=case.tentative_project or "",
                 project_allocation=dict(case.project_allocation or {}),
+                # 详情页事实条要的五个字段：列表项有、详情没有的话，
+                # 从列表点进来就会缺「事由 / 行程 / 估算金额」，超标角标也算不出来
+                trip_task=case.trip_task,
+                trip_location=case.trip_location,
+                trip_time=case.trip_time,
+                estimated_cost_cents=case.estimated_cost_cents,
+                updated_at=iso_local(case.updated_at),
             )
+
+    # ------------------------------------------------------------------
+    # 读侧：列表 / 待办 / 时间线 / 判定证据（给前端用，不改变单据状态）
+    # ------------------------------------------------------------------
+    async def list_cases(
+        self, actor: Viewer, *, status: str | None = None, limit: int = 50
+    ) -> CaseListResponse:
+        """按身份数据范围列单。范围为空时返回空列表，不报错也不放开。"""
+        scope = scope_for(actor)
+        rows = await db_call(self._list_records, scope, status, limit)
+        items = [self._to_item(r) for r in rows]
+        return CaseListResponse(items=items, total_returned=len(items))
+
+    async def todos(self, actor: Viewer, *, limit: int = 20) -> TodoResponse:
+        """当前身份的待办：先按角色列粗筛，再取图里的真实 pending 二次确认。
+
+        为什么不能只靠 `current_pending_role`：那一列在 interrupt 卡点时会写，
+        但图跑完时不一定被清干净（节点 return 已经执行、status 已改，角色列可能
+        还留着上一手的值）。只看列会把"早就审完的单"塞进待办箱，点进去却无题可答。
+        所以这里必须回图里确认 interrupt 真的还在。
+
+        另外，多个角色可能同时挂着（并行分支），只按 `pending.role` 与本人角色
+        完全相等来筛——宁可漏，不可错：把别人的单摆到我的待办里，会诱导越权作答。
+        """
+        scope = scope_for(actor)
+        # 多取一些：角色列是粗筛，之后还要按"图里真有 interrupt"再过滤
+        rows = await db_call(self._list_records, scope, None, max(limit * 4, 80))
+        mine = [r for r in rows if r.current_pending_role == actor.role][:limit]
+        # 并发取 state：一次待办页最多 20 张，串行读 sqlite 会明显拖慢首屏
+        pendings = await asyncio.gather(*(self.pending_of(r.case_id) for r in mine))
+        items = [
+            TodoItem(
+                **self._to_item(rec).model_dump(),
+                pending=pending,
+                waiting_since=iso_local(rec.updated_at),
+            )
+            for rec, pending in zip(mine, pendings)
+            if pending is not None
+        ]
+        return TodoResponse(role=actor.role, items=items, total_returned=len(items))
+
+    async def pending_of(self, case_id: str) -> PendingView | None:
+        """从 checkpoint 读当前待答问题。
+
+        在此之前 `GET /cases/{id}` 恒返回 `pending=None`：pending 只存在于图的
+        interrupt 载荷里，不落业务表，读单接口拿不到。结果是审批人必须先猜
+        `node` 才能作答，而 `decide()` 会严格校验 node——前端根本没法起步。
+
+        注意走 `graph.aget_state`，不能塞进 `db_call`：那是同步线程池，在里面
+        await 图状态会把线程占住等自己，直接死锁。
+        """
+        try:
+            snapshot = await self.graph.aget_state(self.config(case_id))
+        except Exception:                       # noqa: BLE001
+            # 读不到待答问题不该让查单失败：前端按"暂无可作答项"处理即可
+            return None
+        return self.pending_from_state(snapshot)
+
+    @staticmethod
+    def pending_from_state(snapshot) -> PendingView | None:
+        """与 `pending_from_result` 同构，区别是数据源：这个是 aget_state 的快照。"""
+        for task in getattr(snapshot, "tasks", None) or ():
+            for intr in getattr(task, "interrupts", None) or ():
+                value = getattr(intr, "value", None)
+                if isinstance(value, dict) and value.get("node"):
+                    return PendingView(
+                        node=str(value["node"]),
+                        role=str(value.get("role", "")),
+                        question=str(value.get("question", "")),
+                        payload=dict(value.get("payload") or {}),
+                    )
+        return None
+
+    async def events(self, case_id: str) -> list[EventItem]:
+        """审批时间线。事件表是 append-only 的，按写入顺序即为发生顺序。"""
+        rows = await db_call(self._events, case_id)
+        return [
+            EventItem(
+                event_type=r.event_type,
+                actor_role=r.actor_role,
+                actor_id=r.actor_id,
+                payload=dict(r.payload or {}),
+                created_at=iso_local(r.created_at),
+            )
+            for r in rows
+        ]
+
+    async def traces(self, case_id: str) -> TracesResponse:
+        """N3/N5 的工具轨迹与 RAG 证据——前端"AI 凭什么这么判"的全部素材。"""
+        tools, rags = await db_call(self._traces, case_id)
+        return TracesResponse(
+            tool_traces=[
+                ToolTraceItem(
+                    round=t.round,
+                    tool_name=t.tool_name,
+                    args=dict(t.args or {}),
+                    result_summary=dict(t.result_summary or {}),
+                    created_at=iso_local(t.created_at),
+                )
+                for t in tools
+            ],
+            rag_traces=[
+                RagTraceItem(
+                    node=r.node,
+                    location=r.location,
+                    query=r.query,
+                    doc_types=list(r.doc_types or []),
+                    hits=[self._hit(h) for h in (r.hits or [])],
+                    basis=r.basis,
+                    created_at=iso_local(r.created_at),
+                )
+                for r in rags
+            ],
+        )
+
+    @staticmethod
+    def _hit(raw: dict) -> RagHitItem:
+        """命中条款只回前 160 字预览。
+
+        落库的 `hits` 每项是条款全文。整段回给前端，一页单据可能带几千字制度原文，
+        而界面上要的只是"命中哪条、多可信、长什么样"。全文仍在库里。
+        """
+        return RagHitItem(
+            chunk_id=str(raw.get("chunk_id", "")),
+            clause_no=str(raw.get("clause_no", "")),
+            doc_title=str(raw.get("doc_title", "")),
+            doc_type=str(raw.get("doc_type", "")),
+            score=float(raw.get("score") or 0.0),
+            preview=str(raw.get("content", ""))[:160],
+        )
+
+    def _list_records(
+        self, scope: CaseScope, status: str | None, limit: int
+    ) -> list[CaseRecord]:
+        with session_scope() as session:
+            return self.CaseDAO(session).list(scope, status=status, limit=limit)
+
+    def _events(self, case_id: str) -> list[EventRecord]:
+        with session_scope() as session:
+            return self.EventDAO(session).list_by_case(case_id)
+
+    def _traces(self, case_id: str):
+        with session_scope() as session:
+            return (
+                self.ToolTraceDAO(session).list_by_case(case_id),
+                self.RagTraceDAO(session).list_by_case(case_id),
+            )
+
+    @staticmethod
+    def _to_item(rec: CaseRecord) -> CaseListItem:
+        return CaseListItem(
+            case_id=rec.case_id,
+            status=rec.status,
+            trip_task=rec.trip_task,
+            trip_location=rec.trip_location,
+            trip_time=rec.trip_time,
+            employee_id=rec.employee_id,
+            estimated_cost_cents=rec.estimated_cost_cents,
+            calculated_cents=rec.calculated_cents,
+            approved_amount_cents=rec.approved_amount_cents,
+            current_pending_role=rec.current_pending_role,
+            updated_at=iso_local(rec.updated_at),
+        )
 
     # ------------------------------------------------------------------
     # 内部（同步事务片段，统一由 db_call 放进线程执行）

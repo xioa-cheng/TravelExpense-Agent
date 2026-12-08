@@ -53,6 +53,7 @@ def viewer_of(payload: dict) -> Viewer:
         employee_id=str(payload.get("employee_id") or ""),
         projects=tuple(payload.get("projects") or ()),
         display_name=str(payload.get("display_name") or ""),
+        role_code=str(payload.get("role_code") or ""),
     )
 
 
