@@ -28,7 +28,9 @@ def make_validator() -> Callable[[dict], dict]:
         tool_calls_left = int(budget.get("tool_calls_left", 0))
 
         valid: list[dict] = []
-        gaps: list[str] = []
+        # 继承上游 gaps 而不是清空：planner 因预算/单量上限裁掉的单号只存在于 gaps 里
+        # —— 那些任务根本没进 plan，这一层从 plan 里看不到它们，清空等于把缺口抹掉。
+        gaps: list[str] = list(state.get("gaps") or [])
         replan_reason = ""
         seen_cases: list[str] = []
 

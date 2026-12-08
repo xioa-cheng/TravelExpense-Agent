@@ -76,7 +76,10 @@ check:                                  # 只读核对客服（app/check），�
                                         # 读多写少：并发吃重叠，压住是为了不挤爆 cs.db 的写
   budget:                               # 每轮 run 的硬预算，进 State 不进全局
     replan: 2                           # 重规划轮数
-    tool_calls: 12                      # 单轮工具调用总数
+    tool_calls: 18                      # 单轮工具调用总数 = cases × 3 + 3 余量
+                                        # （status/rule_check 每张单查 3 次：主表+未决+时间线）
+                                        # 小于这个数时 cases 就成了空话：12 只能核 4 张单，
+                                        # 而配置写着 5，第 5 张会被静默丢掉
     retry: 2                            # 单工具瞬时错误重试次数
-    cases: 5                            # 单轮最多核几张单
+    cases: 5                            # 单轮最多核几张单（改这里要同步改 tool_calls）
     llm_calls: 6                        # 单轮 LLM 调用次数（归零后走纯代码路径）

@@ -60,6 +60,43 @@ def _dedupe(plan: list[dict]) -> list[dict]:
     return out
 
 
+# 一张单在这个意图下要几次工具调用：必须与 plan_required 的分支一一对应。
+# 不一致的后果不是报错，而是裁错了单还说不清 —— 所以这两处改动要一起改。
+_PER_CASE_CALLS = {"status": 3, "rule_check": 3, "compare": 2, "mixed": 2}
+
+
+def _affordable_cases(intent: str, case_nos: list[str], budget: dict) -> tuple[list[str], list[str]]:
+    """按"单"裁，不按"任务"裁，并把裁掉的单号记成 gap。
+
+    为什么按单裁：预算不够时截任务列表的尾巴，会留下一张"只查了主表、没查未决事项"
+    的半张单——比不查更糟，因为答案里那张单看起来查过了。整单不查 + 明说未查，
+    才是"漏查"该有的样子。
+
+    为什么记账：以前截断发生在 validator 之前，plan 里根本没有被截的任务，于是
+    observer 的 `missing` 算不出缺口、verdict 判 `enough`、答案末尾也不会有提示。
+    问 6 张单只答 4 张，用户无从知道少了谁。
+    """
+    per_case = _PER_CASE_CALLS.get(intent)
+    if not case_nos or per_case is None:      # policy_qa / chitchat 不按单生成任务
+        return list(case_nos), []
+
+    cases_limit = int(budget.get("cases_left", 0))
+    calls = max(0, int(budget.get("tool_calls_left", 0)))
+    reserved = 1 if intent == "mixed" else 0   # mixed 还要留一次给 search_policy
+    affordable = max(0, (calls - reserved) // per_case)
+    keep = min(len(case_nos), cases_limit, affordable)
+    kept, dropped = list(case_nos[:keep]), list(case_nos[keep:])
+    if not dropped:
+        return kept, []
+
+    if cases_limit <= affordable:
+        reason = f"本轮最多核对 {cases_limit} 张单"
+    else:
+        reason = f"工具调用预算 {calls} 次（每张单需 {per_case} 次），最多核对 {affordable} 张单"
+    # 措辞要让 Observer / Answer 的过滤认得（它们按"本轮最多核对"与"预算"取词）
+    return kept, [f"{reason}，以下未查：{'、'.join(dropped)}"]
+
+
 def make_planner(model: Any) -> Callable[[dict], dict]:
     async def planner(state: dict) -> dict:
         intent = state.get("intent", "")
@@ -70,6 +107,9 @@ def make_planner(model: Any) -> Callable[[dict], dict]:
         version = int(state.get("plan_version", 0))
         trace = [note("planner", "required", f"{intent} cases={case_nos}")]
 
+        case_nos, gaps = _affordable_cases(intent, case_nos, budget)
+        if gaps:
+            trace.append(note("planner", "case_capped", gaps[0]))
         plan = plan_required(intent, case_nos, question)
 
         # 第二次起不再问模型：上一轮的计划被判有问题，重加同样的 extras 只会再错一次
@@ -104,11 +144,34 @@ def make_planner(model: Any) -> Callable[[dict], dict]:
                 except Exception as exc:
                     trace.append(note("planner", "llm_failed", type(exc).__name__))
 
-        plan = _dedupe(plan)[: max(0, int(budget.get("tool_calls_left", 0)))]
+        # 硬预算兜底：偏好的顺序是"必查全排 → 补查按余量排"。补充任务被裁不影响
+        # 结论完整性（它们只是模型建议的额外线索），所以只记 trace 不进 gaps；
+        # 必查任务被裁才是事故，必须把单号说出来。
+        calls_left = max(0, int(budget.get("tool_calls_left", 0)))
+        deduped = _dedupe(plan)
+        required = [t for t in deduped if t.get("required")]
+        optional = [t for t in deduped if not t.get("required")]
+
+        if len(required) <= calls_left:
+            room = calls_left - len(required)
+            plan = required + optional[:room]
+            if len(optional) > room:
+                trace.append(note("planner", "optional_dropped",
+                                  f"{len(optional) - room} 个补充任务因预算未排"))
+        else:
+            plan = required[:calls_left]
+            dropped = required[calls_left:]
+            missed = sorted({str(t.get("args", {}).get("case_no") or "") for t in dropped} - {""})
+            gaps.append(
+                f"工具调用预算 {calls_left} 次已用尽，以下未查："
+                + ("、".join(missed) if missed else f"{len(dropped)} 个任务")
+            )
+
         return {
             "plan": plan,
             "plan_version": version + 1,
             "budget": budget,
+            "gaps": gaps,
             "replan_reason": "",
             "trace": trace,
         }
