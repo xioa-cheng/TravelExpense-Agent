@@ -20,6 +20,14 @@ from app.models.scope import FULL_ACCESS_ROLES, PROJECT_SCOPED_ROLES, ROLE_ALIAS
 
 router = APIRouter(tags=["meta"])
 
+# 按角色名去重：`ROLE_ALIASES` 里 auditor 与 finance 都映射「财务审核员」，
+# 直接铺开会让下拉框出现两个一模一样的选项。保留**后**出现的码（finance），
+# 因为演示身份表用的就是它；`/me` 回显的是收到的码，不查这张表，去重不影响识别。
+_ROLE_OPTIONS: list[dict[str, str]] = [
+    {"code": code, "name": name}
+    for name, code in {n: c for c, n in ROLE_ALIASES.items()}.items()
+]
+
 # 项目编码：主数据未接入，label 暂用编码本身，不编造项目名。
 # 前端下拉框显示 "P101" 虽然朴素，但比显示一个假名字更不容易误导人。
 DEMO_PROJECTS: list[dict[str, str]] = [
@@ -69,9 +77,7 @@ def options():
         "projects": DEMO_PROJECTS,
         "cities": DEMO_CITIES,
         "expense_types": DEMO_EXPENSE_TYPES,
-        "roles": [
-            {"code": code, "name": name} for code, name in ROLE_ALIASES.items()
-        ],
+        "roles": _ROLE_OPTIONS,
         "statuses": list(ALL_STATUSES),
         "actions": {node: sorted(actions) for node, actions in NODE_ACTIONS.items()},
         "identities": DEMO_IDENTITIES,

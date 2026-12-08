@@ -199,10 +199,9 @@ export function CasesPage() {
                         </div>
                       </td>
                       <td className="px-2">
-                        <span
-                          className="mono text-mono text-ink-secondary"
-                          title={item.tentative_project ? undefined : '列表接口不返回承担项目，只有详情返回'}
-                        >
+                        {/* 空值 = 这张单本身没有承担项目（早期单据未记录），
+                            不是接口缺字段——列表接口已经返回 tentative_project。 */}
+                        <span className="mono text-mono text-ink-secondary">
                           {item.tentative_project || '—'}
                         </span>
                       </td>

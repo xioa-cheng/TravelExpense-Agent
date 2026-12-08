@@ -17,6 +17,7 @@ thread_id = case_id，checkpointer 由 LangGraph 自管。
 from __future__ import annotations
 
 import asyncio
+import time
 
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.exc import IntegrityError
@@ -298,6 +299,7 @@ class CaseService:
             trip_location=rec.trip_location,
             trip_time=rec.trip_time,
             employee_id=rec.employee_id,
+            tentative_project=rec.tentative_project or "",
             estimated_cost_cents=rec.estimated_cost_cents,
             calculated_cents=rec.calculated_cents,
             approved_amount_cents=rec.approved_amount_cents,
@@ -313,8 +315,14 @@ class CaseService:
             return self.CaseDAO(session).get(case_id) is not None
 
     def _create_case(self, req: SubmitRequest, actor: Viewer) -> str:
-        """建单落库；自动取号撞主键时换号重试，客户端指定单号撞了就是 409。"""
-        for _ in range(3):
+        """建单落库；自动取号撞主键时换号重试，客户端指定单号撞了就是 409。
+
+        重试必须**退避**：取号是「当前最大号 + 1」，并发建单时几个线程会读到
+        同一个 max、一起撞主键；不退避的话下一次重读拿到的还是同一个 max，
+        于是 3 次重试全撞在同一个号上，直接抛「连续冲突」。
+        让先到的那个提交完再重读，重试才有意义。
+        """
+        for attempt in range(6):
             case_id = req.case_id or self._next_id()
             case = CaseRecord(
                 case_id=case_id,
@@ -343,6 +351,8 @@ class CaseService:
             except IntegrityError:
                 if req.case_id:
                     raise DuplicateCase(f"单据 {req.case_id} 已存在", case_id=req.case_id) from None
+                # 递增退避：等抢到这个号的线程先提交，下次 max 才会变
+                time.sleep(0.02 * (attempt + 1))
         raise IdAllocationFailed("自动取号连续冲突，请稍后重试")
 
     def _persist(self, case_id: str, result: dict) -> None:

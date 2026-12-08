@@ -28,6 +28,7 @@ thread_id = case_id，图状态由 checkpointer 持久化，服务重启后仍�
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from typing import Any
 
@@ -281,20 +282,27 @@ class DecisionService:
 
 
 def _role_matches(pending_role: str, role: str) -> bool:
-    """岗位比对：容忍 '项目负责人(P101)' 这种带后缀的写法。
+    """岗位比对：只容忍 `项目负责人(P101)` 这种**项目号**后缀，其余括号不放宽。
 
-    括号要先归一化：库里角色串用的是**全角**括号（`部门负责人（行程未获准）`），
-    只按半角 `(` 切分等于没切，base 仍然等于整串——docstring 承诺的"容忍后缀"
-    会变成空头支票。这类不一致的失败模式是 409 role_mismatch，
-    看起来像"权限问题"，实际是括号形状问题。
+    为什么要先做括号归一化：库里角色串用的是**全角**括号，只按半角 `(` 切分
+    等于没切。这类不一致的失败模式是 409 role_mismatch，看起来像"权限问题"。
 
-    **它只把括号当装饰，不表达任何限定语义**：`财务审核员（代）` 会被
-    `财务审核员` 匹配上。所以将来若要加"代理 / 授权"这类带权限含义的后缀，
-    不能靠这里区分——那需要一个独立的字段，否则就是静默放权。
+    为什么不再剥掉所有括号内容：那会把 `财务审核员（代）` 也匹配成
+    `财务审核员`——不报错、权限变大，比 409 难查一个量级。当初要容忍的
+    只有"角色名后面跟项目号"这一种真实写法，所以只剥 `(P数字)`。
+
+    带语义的后缀（代理 / 授权 / 临时）必须用独立字段表达，不能塞进角色串：
+    这个字段同时被显示、匹配、体例三处消费，改它会一次改三样。
     """
     raw = (pending_role or "").strip()
-    base = raw.replace("（", "(").split("(")[0].strip()
-    return (role or "").strip() in (raw, base)
+    want = (role or "").strip()
+    if not raw or not want:
+        return False
+    if raw == want:
+        return True
+    # 全角/半角括号都认；只匹配末尾的项目号，其余原样保留
+    base = re.sub(r"[(（]P\d+[)）]$", "", raw).strip()
+    return base == want
 
 
 def _same_answer(previous: HumanDecisionRecord, req: DecisionRequest) -> bool:

@@ -37,11 +37,10 @@ export interface CaseListItem {
   /** 含 `""` 与 `无（排下一批）`、`项目负责人（承担待确认）`、人名等脏值 → 原样渲染 */
   current_pending_role: string;
   /**
-   * 承担项目 **可选**：`CaseListItem` 的响应里没有这个字段（只有 `CaseResponse` 有）。
-   * 列表页的「项目」列因此显示 `—`——这是数据缺口，不在此处编一个值填上。
-   * 标成可选而不是删掉，是为了让"列表 someday 补上"时不用改两处代码。
+   * 承担项目：建单时按所选项目落库，N4 确认后会被覆盖。
+   * `""` = 这张单本身没有项目（早期单据未记录），不是接口缺字段。
    */
-  tentative_project?: string;
+  tentative_project: string;
   updated_at: string;
 }
 

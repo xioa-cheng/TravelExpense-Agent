@@ -174,10 +174,7 @@ export function InboxPage() {
                   <span className="mono tnum text-right text-mono text-ink-primary">
                     {formatCents(item.estimated_cost_cents)}
                   </span>
-                  <span
-                    className="mono text-mono text-ink-secondary"
-                    title={item.tentative_project ? undefined : '列表接口不返回承担项目，只有详情返回'}
-                  >
+                  <span className="mono text-mono text-ink-secondary">
                     {item.tentative_project || '—'}
                   </span>
                   <span

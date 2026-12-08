@@ -58,6 +58,9 @@ class CaseListItem(BaseModel):
     trip_location: str = ""
     trip_time: str = ""
     employee_id: str = ""
+    # 承担项目：列表页要按它显示「这张单归哪个项目」，详情页早就有这一列。
+    # 列表不返回的话，P2/P3 的项目列只能是横杠——那是唯一一列「看得见是空的」。
+    tentative_project: str = ""
     estimated_cost_cents: int = 0
     calculated_cents: int | None = None
     approved_amount_cents: int | None = None
