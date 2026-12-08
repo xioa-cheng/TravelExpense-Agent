@@ -1,0 +1,32 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# 自测用的临时产物（headless 浏览器 profile 与截图，不入库）
+# 仍保留这几条：脚本虽已迁到 ../scripts/，但谁再跑一次浏览器自测都会在这里生成同样的目录。
+.edge-profile/
+.edge-cdp/
+.shot-*.png
+.dom-*.html
+.edge-err.txt

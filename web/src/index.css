@@ -1,0 +1,231 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * 设计 token（视觉规范 §2.2）。这里是全站**唯一**出现颜色字面量的地方：
+ * tailwind.config.js 把它们转成类名，组件里只写类名，不写 hex（§9-1）。
+ *
+ * 浅色为唯一主题（§7）：不跟随 prefers-color-scheme，也不提供深色皮肤。
+ */
+:root {
+  /* ── 表面层级 ── */
+  --bg-page: #eeefe9;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #f6f7f2;
+  --bg-sunken: #e4e6de;
+  --bg-hover: #f1f2ec;
+  --bg-paper: #fbf8ec;
+
+  /* ── 分隔线 ── */
+  --border-subtle: #e5e7e0;
+  --border-default: #d5d8ce;
+  --border-strong: #b9bdb1;
+
+  /* ── 文本层级 ── */
+  --text-primary: #1b1d1a;
+  --text-secondary: #4c5047;
+  --text-tertiary: #6b7065;
+  --text-disabled: #9aa093;
+  --text-inverse: #ffffff;
+
+  /* ── 7 个业务状态 ── */
+  --status-declared: #3568a6;
+  --status-verified: #0f6e76;
+  --status-pending-proj: #a8620a;
+  --status-pending-approve: #b4431f;
+  --status-paused: #33362f;
+  --status-awaiting-pay: #5a6272;
+  --status-paid: #2e7350;
+  --status-paid-bg: #eaf3ec;
+  --status-paid-border: #c9ded1;
+
+  /* ── 强调色 ── */
+  --accent: #1e5a4e;
+  --accent-hover: #17483e;
+  --accent-active: #123a32;
+  --accent-wash: #e9efeb;
+
+  /* ── 语义反馈色 ── */
+  --feedback-success: #2e7350;
+  --feedback-warning: #a8620a;
+  --feedback-danger: #b32231;
+  --feedback-info: #3568a6;
+  --feedback-danger-bg: #fbebed;
+  --feedback-warn-bg: #fbf2e2;
+
+  /* ── 证据高亮 ── */
+  --mark-bg: #f2e2a8;
+  --mark-text: #1b1d1a;
+
+  /* ── 风险档位 ── */
+  --risk-low-bg: #e9efeb;
+  --risk-low-fg: #1e5a4e;
+  --risk-low-bar: #1e5a4e;
+  --risk-mid-bg: #fbf2e2;
+  --risk-mid-fg: #7a4703;
+  --risk-mid-bar: #a8620a;
+  --risk-high-bg: #fbebed;
+  --risk-high-fg: #7c1721;
+  --risk-high-bar: #b32231;
+
+  /* ── 组件专用（§5.2 时间线 / §5.4 条款卡）── */
+  --timeline-past: #8c9184;
+  --timeline-upcoming: #c6c9c2;
+  --evidence-adopted: #8a6a2f;
+  --evidence-hit-only: #c6c9c2;
+  --quote-bar: #c6a96b;
+
+  /* ── 唯一允许的投影（下拉浮层与 toast）── */
+  --shadow-pop: 0 4px 12px rgba(27, 29, 26, 0.1), 0 0 0 1px var(--border-default);
+
+  /* ── 字体栈：不引入 Web Font，首屏白屏在投屏现场不可接受（§3.1）── */
+  --font-sans: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    'Hiragino Sans GB', 'Noto Sans SC', -apple-system, sans-serif;
+  --font-mono: 'Cascadia Mono', 'JetBrains Mono', 'Consolas', 'SFMono-Regular', 'Menlo',
+    'Courier New', monospace;
+
+  color-scheme: light;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg-page);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 24px;
+    /* 禁止浏览器伪加粗 / 伪斜体：微软雅黑只有 400/700 两档（§3.2） */
+    font-synthesis: none;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* 字重只有两档。任何 font-semibold/medium 都会触发伪加粗，故在 base 里抹平 */
+  b,
+  strong {
+    font-weight: 700;
+  }
+
+  /* 焦点环：1px accent 描边 + 1px offset，不发光（ux §8.4） */
+  :focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* 金额 / 数量：等宽数字，否则表格里金额列会抖动（§3.1） */
+  .tnum {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1;
+  }
+
+  /* 等宽块统一字距，避免 1 l | 混淆（§3.4） */
+  .mono {
+    font-family: var(--font-mono);
+    letter-spacing: 0.02em;
+  }
+
+  /* 中文条款号 / 出处标签：中文栈 700 + 微字距，数字部分再单独 tnum（§3.4） */
+  .cjk-label {
+    letter-spacing: 0.02em;
+    font-weight: 700;
+  }
+
+  /* <mark> 只用在条款原文的关键句上 */
+  mark {
+    background: var(--mark-bg);
+    color: var(--mark-text);
+    padding: 0 1px;
+  }
+
+  /* 卡片/面板的默认视觉：1px 描边、零投影（§4.4 / §9-5） */
+  .card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    border-radius: 4px;
+    box-shadow: none;
+  }
+
+  /* 内部滚动区（ux §2.5）：键盘可滚，因此必须有可见焦点环 */
+  .scroll-region {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .scroll-region::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  .scroll-region::-webkit-scrollbar-thumb {
+    background: var(--border-default);
+    border-radius: 2px;
+  }
+
+  .scroll-region::-webkit-scrollbar-thumb:hover {
+    background: var(--border-strong);
+  }
+
+  .scroll-region::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+@layer utilities {
+  /* 单行截断（轨迹结果列 / 表格单元格 / 出处标签） */
+  .truncate-1 {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  /* 多行截断（条款 preview 2 行 / 判据 4 行） */
+  .clamp-2,
+  .clamp-4,
+  .clamp-6 {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .clamp-2 {
+    -webkit-line-clamp: 2;
+  }
+
+  .clamp-4 {
+    -webkit-line-clamp: 4;
+  }
+
+  .clamp-6 {
+    -webkit-line-clamp: 6;
+  }
+
+  /* 唯一允许的动效：状态徽章更新时 1px 描边闪一次（ux §7.4） */
+  @keyframes badge-flash {
+    0% {
+      outline: 1px solid var(--accent);
+      outline-offset: 0;
+    }
+    100% {
+      outline: 1px solid transparent;
+      outline-offset: 2px;
+    }
+  }
+
+  .badge-flash {
+    animation: badge-flash 120ms linear 1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .badge-flash {
+      animation: none;
+    }
+  }
+}
