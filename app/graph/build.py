@@ -32,7 +32,18 @@ def route_n1(state: ReimbursementState) -> str:
 
 
 def route_n3(state: ReimbursementState) -> str:
-    return "N2" if state.get("precheck_decision") == "return" else "N4"
+    """N3 三种动作各有去向，别的值一律终止——不猜"大概是继续"。
+
+    白名单在入口（`models/decision.py` 的 NODE_ACTIONS）已经拦过一次，这里是
+    第二道：老 checkpoint 里的历史值、内部直接驱动图的脚本都从这里过。判据用
+    "是不是通过"，而不是"是不是等于 return"——后者会把任何未知值当成放行。
+    """
+    decision = state.get("precheck_decision")
+    if decision == "return":
+        return "N2"
+    if decision in ("pass", "adjust"):
+        return "N4"
+    return END
 
 
 def route_n4(state: ReimbursementState) -> str:
@@ -91,7 +102,7 @@ def build_graph(rag: RagService, llm: LLMClient, checkpointer: BaseCheckpointSav
 
     # 条件边（只读人工字段，AI 输出不参与路由）
     graph.add_conditional_edges("N1", route_n1, {"N2": "N2", END: END})
-    graph.add_conditional_edges("N3b", route_n3, {"N2": "N2", "N4": "N4"})
+    graph.add_conditional_edges("N3b", route_n3, {"N2": "N2", "N4": "N4", END: END})
     graph.add_conditional_edges("N4", route_n4, {"N5": "N5a", END: END})
     graph.add_conditional_edges("N5b", route_n5, {"N6": "N6", END: END})
     graph.add_conditional_edges("N6", route_n6, {"N7": "N7", END: END})

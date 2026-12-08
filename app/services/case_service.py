@@ -108,6 +108,11 @@ class CaseService:
                 trip_location=req.trip_location,
                 trip_time=req.trip_time,
                 estimated_cost_cents=req.estimated_cost_cents,
+                # 员工提单时选的项目就是「暂定项目」的初判，N4 之后会被确认结果覆盖。
+                # 不落这一列的话，项目负责人的数据范围（tentative_project in projects）
+                # 永远匹配不到刚建的单——他的列表和待办箱会一直是空的，
+                # 而他又恰好是 N1 之后第一批要审的人。
+                tentative_project=(req.projects[0] if req.projects else None),
                 submitted_materials=req.submitted_materials,
                 status="申报",
             )
@@ -168,7 +173,10 @@ class CaseService:
         if not interrupts:
             return None
         value = interrupts[0].value
-        return PendingView(node=value["node"], role=value["role"], question=value["question"])
+        return PendingView(
+            node=value["node"], role=value["role"], question=value["question"],
+            payload=dict(value.get("payload") or {}),
+        )
 
     @classmethod
     def _response(cls, case_id: str, result: dict) -> CaseResponse:

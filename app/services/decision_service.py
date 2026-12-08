@@ -16,11 +16,19 @@ thread_id = case_id，图状态由 checkpointer 持久化，服务重启后仍�
 异步约束与 CaseService 一致：图用 `ainvoke` / `aget_state`，DB 片段写成同步
 `_xxx` 私有方法交给 `db_call`。resume 只在 `_resume()` 一处发生——
 既是唯一的观测点，也是测试里唯一需要替换的地方。
+
+④ 互斥边界（并发改造后新增）：整段「读快照 → 记决定 → resume → 写结果」按
+`case_id` 互斥。唯一索引只能挡住"同一票据写两行"，挡不住"两个请求各 resume 一次
+喂给两个不同节点"——后者的结果是单据被推进到错误状态（实测：4 个并发提交全 200，
+单据落到"行程未获准"）。互斥是进程内的：主链路用 SQLite + sqlite checkpointer，
+本来就不支持多进程共享写，所以进程内互斥等价于全局互斥；将来换 Postgres 多副本，
+这里要换成 Redis/DB 锁。
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 from langgraph.graph.state import CompiledStateGraph
@@ -34,7 +42,9 @@ from app.dao.pending_issue_dao import SqlPendingIssueDAO
 from app.dao.rag_trace_dao import SqlRagTraceDAO
 from app.dao.tool_trace_dao import SqlToolTraceDAO
 from app.db.session import db_call, session_scope
-from app.errors import AlreadyAnswered, CaseNotFound, NoActiveAsk, RoleMismatch, StateConflict
+from app.errors import (
+    AlreadyAnswered, CaseBusy, CaseNotFound, InvalidAction, NoActiveAsk, RoleMismatch, StateConflict,
+)
 from app.models.case import (
     CaseRecord,
     CaseResponse,
@@ -43,12 +53,30 @@ from app.models.case import (
     RagTraceRecord,
     ToolTraceRecord,
 )
-from app.models.decision import DecisionRequest, HumanDecisionRecord
+from app.models.decision import DecisionRequest, HumanDecisionRecord, allowed_actions
 from app.models.scope import Viewer
 from app.services.case_service import CaseService
 from app.timeutil import to_utc_naive
 
 logger = logging.getLogger(__name__)
+
+# 正在处理中的单据（不要锁对象，只要"谁在用"）：抢不到就直接拒绝。
+# set 的"查—加"在 _BUSY_GUARD 内完成，中间没有 await，协程不会交错。
+_BUSY: set[str] = set()
+_BUSY_GUARD = threading.Lock()
+
+
+def _claim(case_id: str) -> bool:
+    with _BUSY_GUARD:
+        if case_id in _BUSY:
+            return False
+        _BUSY.add(case_id)
+        return True
+
+
+def _release(case_id: str) -> None:
+    with _BUSY_GUARD:
+        _BUSY.discard(case_id)
 
 
 class DecisionService:
@@ -56,6 +84,18 @@ class DecisionService:
         self.graph = graph
 
     async def submit(self, case_id: str, req: DecisionRequest, actor: Viewer) -> CaseResponse:
+        """占位 → 作答 → 释放。占位失败说明这张单正在被处理，重发没有意义。"""
+        if not _claim(case_id):
+            raise CaseBusy(
+                f"单据 {case_id} 正在处理另一条决定，请稍后查询当前待办",
+                case_id=case_id,
+            )
+        try:
+            return await self._decide(case_id, req, actor)
+        finally:
+            _release(case_id)
+
+    async def _decide(self, case_id: str, req: DecisionRequest, actor: Viewer) -> CaseResponse:
         case = await db_call(self._load_case, case_id)
         config = CaseService.config(case_id)
 
@@ -86,6 +126,14 @@ class DecisionService:
             raise RoleMismatch(
                 f"{expected['node']} 当前应由 {expected['role']} 作答，不接受 {req.role}",
                 case_id=case_id, expected=expected,
+            )
+        # 动作也属于"状态边界"：只认该节点定义过的动作。否则一个拼错的值会被
+        # 节点算成"非通过"、却被条件边当成"继续往下走"。
+        allowed = allowed_actions(expected["node"])
+        if req.action not in allowed:
+            raise InvalidAction(
+                f"{expected['node']} 只接受 {'/'.join(sorted(allowed))}，收到 {req.action!r}",
+                case_id=case_id, expected=expected, allowed=sorted(allowed),
             )
 
         # DTO → 领域对象：HTTP JSON 的 at 是本地墙钟，转成 UTC 再注入图
@@ -192,12 +240,17 @@ class DecisionService:
     def _expected_ask(pending: dict, snapshot) -> dict:
         """当前提问的权威描述 + 幂等票据。
 
-        ask_id = 节点 @ 图步数 # 岗位。三个成分缺一不可：
+        ask_id = 节点 @ 图步数 # 岗位（+ 区分键）。三个成分缺一不可：
         - 节点：区分"同一轮里不同节点的提问"
         - 步数：resume 后 step 前进，下一次提问换票（同一 pending 反复查询步数不变）
-        - 岗位：N6 会在**同一个 superstep 内**连续 interrupt 两次（部门负责人 →
-          财务负责人追加），两次的 step 相同，只有岗位能把它们分开；
-          N4 联合项目同理（项目负责人(P101) / 项目负责人(P102)）。
+        - 岗位 + 区分键：N6 会在**同一个 superstep 内**连续 interrupt 两次
+          （部门负责人 → 财务负责人追加），两次的 step 相同，靠岗位分开；
+          N4 联合项目则是**同一岗位对 P101 / P102 各问一次**，岗位相同，
+          只能靠 payload 里的项目分开。
+
+        注意区分键的位置：历史上把项目写进岗位字符串（"项目负责人(P101)"），
+        于是 `current_pending_role` 也带着括号，待办箱按角色名相等筛选永远筛不到。
+        现在项目留在 payload、只进票据，岗位字段保持纯角色名——两件事解耦。
 
         异步改造后 `metadata["step"]` 的语义不变（实测 async 下 0 → 1 递增），
         所以票据不会因为换成 ainvoke 而漂移——这是改造前后能对同一条数据
@@ -205,21 +258,34 @@ class DecisionService:
         """
         node = str(pending.get("node", ""))
         role = str(pending.get("role", ""))
+        project = str((pending.get("payload") or {}).get("项目") or "")
+        discriminator = f"{role}[{project}]" if project else role
         step = (snapshot.metadata or {}).get("step")
         if step is None:
             # 老 checkpoint 没有 step：用该快照的创建时刻，仍然"同一 pending 同一票"
             created = getattr(snapshot, "created_at", None)
             stamp = int(created.timestamp()) if created else 0
-            ask_id = f"{node}@t{stamp}#{role}"
+            ask_id = f"{node}@t{stamp}#{discriminator}"
         else:
-            ask_id = f"{node}@{int(step)}#{role}"
+            ask_id = f"{node}@{int(step)}#{discriminator}"
         return {"node": node, "role": role, "ask_id": ask_id}
 
 
 def _role_matches(pending_role: str, role: str) -> bool:
-    """岗位比对：容忍 '项目负责人(P101)' 这种带项目后缀的写法。"""
-    base = pending_role.split("(")[0].strip()
-    return (role or "").strip() in (pending_role.strip(), base)
+    """岗位比对：容忍 '项目负责人(P101)' 这种带后缀的写法。
+
+    括号要先归一化：库里角色串用的是**全角**括号（`部门负责人（行程未获准）`），
+    只按半角 `(` 切分等于没切，base 仍然等于整串——docstring 承诺的"容忍后缀"
+    会变成空头支票。这类不一致的失败模式是 409 role_mismatch，
+    看起来像"权限问题"，实际是括号形状问题。
+
+    **它只把括号当装饰，不表达任何限定语义**：`财务审核员（代）` 会被
+    `财务审核员` 匹配上。所以将来若要加"代理 / 授权"这类带权限含义的后缀，
+    不能靠这里区分——那需要一个独立的字段，否则就是静默放权。
+    """
+    raw = (pending_role or "").strip()
+    base = raw.replace("（", "(").split("(")[0].strip()
+    return (role or "").strip() in (raw, base)
 
 
 def _same_answer(previous: HumanDecisionRecord, req: DecisionRequest) -> bool:

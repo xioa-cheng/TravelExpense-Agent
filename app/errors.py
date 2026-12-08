@@ -72,6 +72,27 @@ class AlreadyAnswered(AppError):
     status, code = 409, "already_answered"
 
 
+class CaseBusy(AppError):
+    """同一张单正在处理另一个决定：拒绝而不是排队。
+
+    唯一索引只能挡住"同一票据写两行"，挡不住"两次 resume 喂给两个不同节点"——
+    后者会把单据推进到错误状态（N1 的答案被 N3 当成"未通过"）。所以互斥要放在
+    「读快照 → 记决定 → resume → 写结果」整段外面，抢不到立刻返回，让调用方稍后重试。
+    """
+
+    status, code = 409, "case_busy"
+
+
+class InvalidAction(AppError):
+    """动作不在该节点的允许集合内。
+
+    以前这类拼错的值会被节点算成"非通过"，路由却照旧往下走——等于用一个错动作
+    把单据推进流程。现在在入口就拒掉，并告知该节点接受哪些动作。
+    """
+
+    status, code = 400, "invalid_action"
+
+
 class IdAllocationFailed(AppError):
     """自动取号连续撞主键，重试耗尽。"""
 

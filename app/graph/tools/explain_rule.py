@@ -54,9 +54,13 @@ def rag_retrieve(query: str, ctx: dict, rag: RagService, location: str) -> list[
         "doc_types": list(_doc_types()),
         "hit_basis": [f"{h.doc_title} {h.clause_no}" for h in hits],  # 兼容旧消费点
         "hits": [{
+            "chunk_id": h.chunk_id,
             "clause_no": h.clause_no,
             "doc_title": h.doc_title,
             "doc_type": h.doc_type,
+            # 分数原本在 Clause 里就有，之前没落库——界面要展示"这条有多可信"
+            # 就得回头重算一次检索，等于白丢了一次已经算过的信息
+            "score": round(float(h.score or 0.0), 4),
             "content": h.content,
         } for h in hits],
         "basis": "",   # 上下文层（_pipeline.process_rag_basis）回填压缩版

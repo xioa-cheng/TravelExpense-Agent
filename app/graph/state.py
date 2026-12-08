@@ -69,6 +69,14 @@ NODE_STATUS = {
     "N5": "核定", "N6": "待批准", "N8": "已批准待付款",
 }
 
+# 对外可见的状态全集。
+#
+# 不能拿 `NODE_STATUS` 去重当全集：它只回答"卡在这个节点时单据是什么状态"，
+# 而「暂停」和「已付款」是节点 return 里直接写的终态（N1/N6 否决 → 暂停，
+# N8 付款 → 已付款），根本不是某个节点的卡点状态。少这两个，前端遇到
+# 被否决或已付款的单会显示成未知状态——而这两种恰恰是演示时最想强调的结果。
+ALL_STATUSES = ("申报", "核定", "待项目", "待批准", "已批准待付款", "已付款", "暂停")
+
 
 def ask(node: str, kind: str, role: str, question: str, payload: dict | None = None) -> dict:
     """构造一次 interrupt 载荷（供节点调用 langgraph.types.interrupt）。"""

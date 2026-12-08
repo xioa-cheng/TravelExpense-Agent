@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from app.models.case import CaseRecord
 
-FULL_ACCESS_ROLES = ("财务审核员", "内审", "出纳")
+FULL_ACCESS_ROLES = ("财务审核员", "内审", "出纳", "财务负责人")
 PROJECT_SCOPED_ROLES = ("项目负责人", "部门负责人")
 
 # HTTP 头只能放 ASCII，对外用英文角色码，内部仍用中文角色名判断数据范围。
@@ -23,6 +23,7 @@ ROLE_ALIASES = {
     "employee": "员工",
     "auditor": "财务审核员",
     "finance": "财务审核员",
+    "finance_lead": "财务负责人",
     "audit": "内审",
     "cashier": "出纳",
     "project_owner": "项目负责人",

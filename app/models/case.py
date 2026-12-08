@@ -30,9 +30,19 @@ class SubmitRequest(BaseModel):
 
 
 class PendingView(BaseModel):
+    """一个待答问题：谁答、答什么、以及作答时要看的东西。
+
+    `payload` 必须带出来。它装着 `ai_precheck_summary`（N3 的 AI 判定摘要）、
+    `pending_issues`（未决事项）、`amount_cents` / `adjust_cents`（金额口径）、
+    项目、承办人——审核屏要展示的全部依据都在这里。之前只回 node/role/question，
+    前端只能显示一句"缺件退回 / 超标核减？"却看不到判定的依据，
+    等于把最该讲清楚的那部分藏在了服务端。
+    """
+
     node: str
     role: str
     question: str
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class CaseResponse(BaseModel):

@@ -21,6 +21,7 @@ import json
 import os
 import re
 import time
+import weakref
 from functools import lru_cache
 
 import httpx
@@ -41,22 +42,28 @@ def shared_client() -> httpx.Client:
     return httpx.Client(limits=_LIMITS, timeout=None)
 
 
-# AsyncClient 与事件循环绑定，不能跨循环共享：按 loop 缓存，
-# 退出时统一 aclose。多 worker / 多测试循环下不会互相踩。
-_ASYNC_CLIENTS: dict[int, httpx.AsyncClient] = {}
+# AsyncClient 与事件循环绑定，不能跨循环共享：按 loop 缓存，退出时统一 aclose。
+#
+# 键必须是 loop **对象**（弱引用），不能是 `id(loop)`：循环销毁后 id 会被下一个
+# 新循环复用，届时这里会把一个绑在死循环上的对象交给新循环，报
+# "attached to a different loop"——而这恰恰只在并发压满、真正需要连接池时才炸。
+# 用 WeakKeyDictionary 顺带解决了"同进程多次 asyncio.run 会累积"的问题：
+# 循环一被回收，条目自己就没了，不需要额外清理逻辑。
+_ASYNC_CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def shared_async_client() -> httpx.AsyncClient:
     """异步共享客户端：必须在运行中的事件循环里取用。"""
     loop = asyncio.get_running_loop()
-    key = id(loop)
-    client = _ASYNC_CLIENTS.get(key)
+    client = _ASYNC_CLIENTS.get(loop)
     if client is None or client.is_closed:
-        # 顺手清掉已随循环关闭的条目：测试里每个 loop 建一个，不清会一直累积
+        # 顺手清掉已关闭的条目（现在按 loop 持有，不会再串循环，只需处理显式 close）
         for stale in [k for k, c in _ASYNC_CLIENTS.items() if c.is_closed]:
             _ASYNC_CLIENTS.pop(stale, None)
         client = httpx.AsyncClient(limits=_LIMITS, timeout=None)
-        _ASYNC_CLIENTS[key] = client
+        _ASYNC_CLIENTS[loop] = client
     return client
 
 
@@ -69,16 +76,21 @@ def close_shared_clients() -> None:
 
 async def aclose_shared_clients() -> None:
     """异步进程退出（FastAPI lifespan）时释放所有异步连接池。"""
-    for key, client in list(_ASYNC_CLIENTS.items()):
+    for loop, client in list(_ASYNC_CLIENTS.items()):
         if not client.is_closed:
             await client.aclose()
-        _ASYNC_CLIENTS.pop(key, None)
+        _ASYNC_CLIENTS.pop(loop, None)
 
 
 # ---------------------------------------------------------------------------
 # 并发闸门：模型侧通常有速率上限，突发 fan-out 会把 429 打成主错误
 # ---------------------------------------------------------------------------
-_SEMAPHORES: dict[int, asyncio.Semaphore] = {}
+# 与连接池同理：按 loop 对象弱引用缓存。Semaphore 在 Py3.10+ 不绑循环，
+# 但一旦真的阻塞排队就会记住首个循环（`_LoopBoundMixin`），跨循环复用会抛
+# RuntimeError——所以"同一个循环才复用"这条必须由键保证，不能靠 id() 猜。
+_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _semaphore() -> asyncio.Semaphore | None:
@@ -86,10 +98,10 @@ def _semaphore() -> asyncio.Semaphore | None:
     limit = int(get_section("llm").get("max_concurrency", 0) or 0)
     if limit <= 0:
         return None
-    key = id(asyncio.get_running_loop())
-    sem = _SEMAPHORES.get(key)
+    loop = asyncio.get_running_loop()
+    sem = _SEMAPHORES.get(loop)
     if sem is None:
-        sem = _SEMAPHORES[key] = asyncio.Semaphore(limit)
+        sem = _SEMAPHORES[loop] = asyncio.Semaphore(limit)
     return sem
 
 

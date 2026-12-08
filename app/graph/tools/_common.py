@@ -87,11 +87,17 @@ async def call_llm(
 
     异步的理由：N3 一轮可能并行发起多个工具调用，其中 explain_rule 与
     check_duplicate 都要等模型。同步调用会把等待变成阻塞，并行就退化成串行。
+
+    失败标记必须按**位置**写回，不能用 `[-1]`：并发时另一个工具的记录可能
+    已经追加在后面，`[-1]` 会把"失败"标到别人头上——真失败的那条看起来干净，
+    成功的工具被记成失败，审计追责直接追反（实测：check_duplicate 抛错，
+    标记却落在 explain_rule 上）。append 与取位置之间没有 await，所以位置可靠。
     """
     ctx["llm_calls"].append(f"{location}: {purpose}")
+    pos = len(ctx["llm_calls"]) - 1
     msgs = messages or [{"role": "user", "content": purpose}]
     try:
         return await llm.achat(msgs)
     except Exception as exc:
-        ctx["llm_calls"][-1] += f" [FAILED {type(exc).__name__}: {str(exc)[:80]}]"
+        ctx["llm_calls"][pos] += f" [FAILED {type(exc).__name__}: {str(exc)[:80]}]"
         raise

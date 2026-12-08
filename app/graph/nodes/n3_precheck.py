@@ -91,10 +91,11 @@ async def llm_decide(ctx: dict, llm: LLMClient, material: dict, history: list[di
     FAILED 表示“根本没判断”。两者混在一起，模型挂了也会产出一份看起来正常的摘要。
     """
     ctx["llm_calls"].append("N3.decide: function calling 推理选工具")
+    pos = len(ctx["llm_calls"]) - 1        # 按位置回写，避免以后并发时标错行
     try:
         resp = await llm.achat_with_tools(_decide_messages(material, history), TOOL_SCHEMAS, temperature=0.0)
     except (ValueError, RuntimeError) as exc:
-        ctx["llm_calls"][-1] += f" [FAILED {type(exc).__name__}: {str(exc)[:80]}]"
+        ctx["llm_calls"][pos] += f" [FAILED {type(exc).__name__}: {str(exc)[:80]}]"
         return {"action": "FAILED", "reason": f"{type(exc).__name__}: {str(exc)[:120]}"}
 
     thought = str(resp.get("content") or "")
@@ -367,8 +368,11 @@ async def n3_confirm(state: ReimbursementState) -> dict:
     # tool_trace / rag_trace / llm_calls 等技术留痕不进审核屏，
     # 由 decision_service 落库时从 state 补齐，保证审计链完整。
     d = interrupt(ask(
-        "N3", "precheck", "唐映秋", "缺件退回 / 超标核减或例外 / 承担不清转确认？",
-        {"ai_precheck_summary": summary},
+        "N3", "precheck", "财务审核员", "缺件退回 / 超标核减或例外 / 承担不清转确认？",
+        # 岗位必须是角色名而不是人名：`current_pending_role` 会被拿去和
+        # 请求身份的角色做相等比较，写「唐映秋」时财务审核员的待办箱永远空着。
+        # 承办人放 payload，界面照样能显示"这件事归谁办"。
+        {"ai_precheck_summary": summary, "承办人": "唐映秋"},
     ))
     action = str(d["action"])
     # 核减额是人工输入，必须在这里取：compute 节点跑的时候人还没表态。

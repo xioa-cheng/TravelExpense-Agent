@@ -39,7 +39,12 @@ async def n7(state: ReimbursementState) -> dict:
     return {
         "payment_batch_eligible": eligible,
         "batch_send_time": next_batch(ts) if eligible else None,
-        "status": "已批准待付款" if not eligible else "待批准",
+        # 走到 N7 就说明 N6 已批准，此刻状态只能是"已批准待付款"，与是否赶上本批无关。
+        # 赶上本批 → N8 的 interrupt 用 NODE_STATUS["N8"] 覆盖成同一个值；
+        # 错过本批 → 直接 END，靠 current_pending_role 表达"排下一批"。
+        # 以前写成 eligible 时给"待批准"，只是因为一直被 N8 覆盖才没落库过——
+        # 谁以后在 N7 后面接一个非 interrupt 节点，这个错值就会直接写进库。
+        "status": "已批准待付款",
         "current_pending_role": "无（排下一批）" if not eligible else "",
         "trace": ["N7 批次判断(工具节点)"] + (["N7 missed 排下一批（C007）"] if not eligible else []),
     }

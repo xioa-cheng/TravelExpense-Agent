@@ -18,6 +18,28 @@ class DecisionRequest(BaseModel):
     note: str = ""
 
 
+# 节点 → 该节点允许的动作集合。契约写在这里，节点里的 `if action == ...` 只是执行语义。
+#
+# 为什么必须白名单：节点普遍只判"是不是通过"，非通过一律当拒绝。于是把一个拼错的
+# 动作（`reject`、`acpprove`）喂给 N3，会得到 `finance_review_passed=False`，
+# 而条件边只认"是否等于 return"，于是单据带着"未通过"继续流向 N4 —— 用错动作
+# 把单据推进了流程，且没留任何痕迹。入口拒绝掉比在每条边上补 if 更可靠。
+NODE_ACTIONS: dict[str, frozenset[str]] = {
+    "N1": frozenset({"approved", "rejected"}),                 # 行程及预计支出
+    "N2": frozenset({"submitted"}),                            # 提交材料（无否决语义）
+    "N3": frozenset({"pass", "return", "adjust"}),             # 通过 / 退回补件 / 核减
+    "N4": frozenset({"confirm", "pending", "rejected"}),       # 承担确认 / 暂不确认
+    "N5": frozenset({"pass", "ready", "blocked"}),             # 金额核对 / 未决事项阻塞
+    "N6": frozenset({"approved", "rejected"}),                 # 正式批准（含 >5000 追加）
+    "N8": frozenset({"paid", "rejected"}),                     # 付款归档
+}
+
+
+def allowed_actions(node: str) -> frozenset[str]:
+    """未知节点返回空集合：宁可拒绝，也不放行一个没人定义过语义的动作。"""
+    return NODE_ACTIONS.get(node, frozenset())
+
+
 @dataclass
 class HumanDecisionRecord:
     case_id: str

@@ -108,14 +108,16 @@ async def n5_confirm(state: ReimbursementState) -> dict:
     # C003：calculated=433000、approved=null，但 RAG 依据只解释不决定
     # 审核屏只放金额与未决事项；llm_calls / rag_trace 由落库时从 state 补齐
     d = interrupt(ask(
-        "N5", "finance_review", "唐映秋",
+        "N5", "finance_review", "财务审核员",
         "金额核对完成？未决事项处理人和缺口是否明确？",
         {"ai_review_summary": summary,
          "pending_issues": issues,
          "amount_cents": state.get("amount_cents", 0),
          "adjust_cents": state.get("adjust_cents"),
          "calculated_cents": state.get("calculated_cents"),
-         "approved_amount_cents": state.get("approved_amount_cents")},
+         "approved_amount_cents": state.get("approved_amount_cents"),
+         # 承办人放载荷，岗位字段只留角色名（同 N3，待办箱按角色名筛）
+         "承办人": "唐映秋"},
     ))
     passed = d["action"] in ("pass", "ready")
     blocking = blocking or d["action"] == "blocked"

@@ -18,9 +18,12 @@ async def n4(state: ReimbursementState) -> dict:
         if project in allocation:
             continue
         d = interrupt(ask(
-            "N4", "project_confirm", f"项目负责人({project})",
+            "N4", "project_confirm", "项目负责人",
             f"哪些费用记入 {project}？金额/比例/意见？",
-            {"规则": "联合项目需双方确认；员工和财务不能自定比例", "节点类型": "工具节点，不调LLM"},
+            # 项目不进岗位字符串：`current_pending_role` 会被拿去和身份角色做相等
+            # 比较，「项目负责人(P101)」对不上「项目负责人」，待办箱筛不出来。
+            {"规则": "联合项目需双方确认；员工和财务不能自定比例",
+             "节点类型": "工具节点，不调LLM", "项目": project},
         ))
         if d["action"] == "confirm":
             allocation[project] = d.get("note") or "确认承担"

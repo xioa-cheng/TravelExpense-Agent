@@ -19,7 +19,11 @@ async def n6(state: ReimbursementState) -> dict:
         update.update({
             "department_approved": False,
             "status": "暂停",
-            "current_pending_role": "部门负责人（补授权或重新确认）",
+            # 与另外三支暂停的命名体例对齐（未获准 / 未批准 / 未完成 / 未通过）。
+            # 原来写「补授权或重新确认」其实是"下一步怎么做"，字面看不出被驳回——
+            # 界面上要讲"部门负责人驳回正式批准"时，屏幕上没有"驳回"二字可指。
+            # 下一步的建议留在 payload 的规则里，不塞进这一列。
+            "current_pending_role": "部门负责人（批准未通过）",
         })
         return update
 
@@ -31,9 +35,14 @@ async def n6(state: ReimbursementState) -> dict:
         "approval_timestamp": fields.get("at") or state.get("approval_timestamp"),
     })
     if amount > 500_000:  # >5000 元
+        # 岗位只写「财务负责人」，人名放进 payload 供展示。
+        # 原来写的是 "财务负责人 顾明岚"：这个字符串既不在 ROLE_ALIASES 里、
+        # 也不在 FULL_ACCESS_ROLES 里，`scope_for` 会给它一个空范围——
+        # 结果是 >5000 的单在追加批准这一步**谁也查不到**（列表/待办/查单全空），
+        # 而 `_role_matches` 又要求作答人恰好叫这个名字，单据就此卡死。
         d2 = interrupt(ask(
-            "N6", "additional_approve", "财务负责人 顾明岚", "是否追加批准？",
-            {"规则": ">5000 由财务负责人追加；批准权来自组织授权"},
+            "N6", "additional_approve", "财务负责人", "是否追加批准？",
+            {"规则": ">5000 由财务负责人追加；批准权来自组织授权", "承办人": "顾明岚"},
         ))
         if d2["action"] != "approved":
             update.update({"status": "暂停", "current_pending_role": "财务负责人（追加未批准）"})
