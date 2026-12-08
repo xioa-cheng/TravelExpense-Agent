@@ -40,7 +40,7 @@ RAG 制度检索：向量桶 + BM25 → RRF 融合 → 规则 rerank
 
 ```
 app/
-├─ api/         cases / decisions 两组路由
+├─ api/         cases / decisions / meta 三组路由（meta 供前端字典与身份自检）
 ├─ graph/       LangGraph 编排：build.py 建图，nodes/ 下 N1–N8，tools/ 下工具注册表
 ├─ check/       只读核对客服：七节点单图 + 5 个只读工具 + 只读网关（不 import graph）
 ├─ rag/         切块、向量桶、BM25、RRF 融合、规则 rerank
@@ -49,6 +49,8 @@ app/
 ├─ db/          session（七张业务表）、checkpoint、readonly（mode=ro）、check_store（cs.db）
 ├─ llm/         LLM 客户端，chat / chat_with_tools / chat_json
 └─ services/    单据状态机、决策落库
+web/           演示前端：Vite + React + TS + Tailwind（5 个页面）
+docs/          前端接口契约、视觉方向、体验规范（三份是前后端的对齐物）
 evaluation/     load → trial → grade → aggregate 四段式评测
 scripts/        check_config、indexer 建索引、try_graph / try_rag 单点调试
 ```
@@ -119,8 +121,10 @@ Understand → Planner → Validator → Act → Observer → Answer → Audit
 上下文不是"一份记忆"，而是每次调模型前临时拼的三个窄上下文：`ctx_understand` 1200B /
 `ctx_plan` 1600B / `ctx_answer` 2400B，各装各的。制度原文只进 `ctx_answer`。
 
-身份走请求头（ASCII 角色码）：`X-Role: employee|auditor|audit|cashier|project_owner|dept_owner`，
+身份走请求头（ASCII 角色码）：`X-Role: employee|auditor|finance|finance_lead|audit|cashier|project_owner|dept_owner`，
 `X-Employee-Id`、`X-Projects`（逗号分隔）。没有角色时范围为空，查不到任何单，但制度问答仍可用。
+
+> `auditor` 与 `finance` 都映射到「财务审核员」，是同一角色的两个码位（保留 `auditor` 是为了兼容早先的调用方）。两者数据范围相同。`GET /me` 会把**收到的码原样回显**，不做反查。
 
 ```bash
 curl -s localhost:8000/check/ask -H 'Content-Type: application/json' \
@@ -145,9 +149,28 @@ pip install -r requirements.txt
 export DEEPSEEK_API_KEY=...      # 或 LLM_API_KEY
 export DATABASE_URL=sqlite:///reimbursement.db
 export CHECKPOINT_DB=checkpoint.db
-export LANGSMITH_API_KEY=...     # 可选，不配则跳过上报
+export LANGSMITH_API_KEY=...     # 可选，不配则主链路跳过上报
+export LANGSMITH_CHECK_API_KEY=...   # 可选，客服 agent 单独一套 key
 export REDIS_URL=redis://127.0.0.1:6379/0   # 可选，不配则短期记忆走 SQLite
 ```
+
+观测这一层有两条业务线、两套 key：主链路（报销审批）用 `LANGSMITH_API_KEY` +
+`LANGSMITH_PROJECT`，客服（只读核对）用 `LANGSMITH_CHECK_API_KEY` +
+`LANGSMITH_CHECK_PROJECT`，各自报进各自的 project，不混在一起。
+
+也可以不写进 shell，直接放在项目根 `.env.local`（已 gitignore，启动时自动读，
+显式环境变量优先）：
+
+```
+LANGSMITH_API_KEY=...
+LANGSMITH_PROJECT=reimbursement-rag
+LANGSMITH_CHECK_API_KEY=...
+LANGSMITH_CHECK_PROJECT=reimbursement-rag-check
+```
+
+配好后 `GET /health` 的 `tracing` 字段会逐个 agent 说明报不报、报去哪个 project、
+不报的原因（不含 key 本身）。想看模型这一层的 prompt 与 token，控制在
+`LANGSMITH_LLM_PREVIEW_CHARS`（默认 1200 字，`0` = 不截断）。
 
 客服的短期记忆与会话互斥默认用 Redis，起一个容器：
 
@@ -165,6 +188,62 @@ python scripts/migrate_session_to_redis.py  # 首次切换前：把 cs.db 的有
 uvicorn app.main:app --reload
 python scripts/bench_async.py --n 8         # 并发验收：串行 vs 并发
 ```
+
+## 前端（演示用）
+
+`web/` 是配套的演示前端，5 个页面：提单、我的单据、待办箱、单据详情、客服对话。
+定位是**投屏演示**，不是生产界面：身份靠顶栏的切换面板（6 个演示身份），没有登录；
+只适配 1920 与 1440 两档，不做手机端。
+
+```bash
+# 后端
+uvicorn app.main:app --port 8000
+# 前端（另开一个终端）
+cd web && npm install && npm run dev      # http://localhost:5173
+```
+
+端口是锁死的：后端 CORS 白名单只放行 5173，Vite 也配了 `strictPort`——端口被占时
+宁可报错，也不要悄悄跳到 5174 然后每个请求都跨域失败（现象是"接口全挂"，很难查）。
+
+演示数据用脚本造，不要手工点。单据的状态分布在 checkpoint 里，手工点既慢又容易漏：
+
+```bash
+python scripts/seed_demo.py                        # 造 DEMO001–004，并列出各身份可见量
+python scripts/seed_demo.py --purge-junk --apply   # 1 分钱历史残留改归属到 TEST（可逆）
+```
+
+| 造出来的单 | 状态 | 卡在 | 用途 |
+|---|---|---|---|
+| `DEMO001` | 核定 | N3 | **3 次工具 / 2 轮**（R1 并行查缺件·重复·制度，R2 自判收尾）+ 5 条带分数的命中，讲「AI 凭什么这么判」 |
+| `DEMO002` | 申报 | N1 | 干净的新单 |
+| `DEMO003` | 待批准 | N6 追加批准 | 金额 >5000 的追加链路 |
+| `DEMO004` | 暂停 | 终态 | **N1 行程未获准**这一支（`暂停` 共四种成因，别念成「被否决」）；轨迹与证据均为 0 条 |
+
+> `DEMO004` 是库里唯一的暂停单，很容易让人以为"暂停 = 被否决"。实际四种成因（`行程未获准` /
+> `批准未通过` / `追加未批准` / `付款未完成`）共用同一个状态值，**界面只引用
+> `current_pending_role` 原文，不自己下结论**——尤其 `付款未完成` 那一支钱已经批了，
+> 说成"否决"是错的。判定逻辑集中在 `web/src/lib/pause.ts`。
+
+前端的两套自测（脚本在 `scripts/`，都需要后端在 8000）：
+
+```bash
+node scripts/smoke_web_api.mjs           # 30 项接口面：CORS 预检 / 6 身份分流 / 401·404·403 真实 code
+node scripts/verify_web_ui.mjs           # 12 个场景真渲染（Edge headless + CDP），抓控制台异常
+```
+
+`verify_web_ui.mjs` 的三样前置（后端 / `npm run dev` / 无头 Edge 开 9222）写在脚本头部注释里。
+
+
+三份文档是前后端的唯一对齐物，**改接口先改契约**：
+
+- `docs/前端接口契约.md` —— 端点、字段、错误码（按实现核对过的真实值）
+- `docs/design/visual-direction.md` —— 色板、字号、间距、组件视觉规范
+- `docs/design/ux-spec.md` —— 信息架构、P4 栅格、状态矩阵、可直接抄的文案
+
+身份走 4 个请求头：`X-Employee-Id` / `X-User-Id` / `X-Role` / `X-Projects`。
+`X-Role` **只收 ASCII 角色码**（`employee` / `project_owner` / `dept_owner` /
+`finance` / `finance_lead` / `cashier`）；中文角色名或人名塞进 header 会被浏览器直接拒绝。
+岗位校验用的是请求体里的 `role`（原样回传 `pending.role`），不是这个头。
 
 ## 异步架构
 
