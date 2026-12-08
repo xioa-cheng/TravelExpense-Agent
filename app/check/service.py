@@ -33,6 +33,7 @@ from typing import Any, Callable
 from app.check.session import SessionStore, session_key, session_lock
 from app.check.state import new_state
 from app.models.scope import Viewer
+from app.observability import CHECK, agent_context, graph_config
 
 RECURSION_LIMIT = 25
 _log = logging.getLogger(__name__)
@@ -90,10 +91,26 @@ class CheckService:
                     question=question,
                     session=memory,
                 )
-                final = await self.graph.ainvoke(
-                    state,
-                    config={"configurable": {"thread_id": run_id}, "recursion_limit": RECURSION_LIMIT},
+                # agent_context(check)：客服整条 run 树（plan→act→工具→RAG→answer）
+                # 报给客服自己的 key 与 project，不混进主链路的审批单据流。
+                # identity 复用同一份 config：根 run 与图 run 同名同 metadata，
+                # 图的节点树才会挂到根下，而不是各建一条 trace。
+                # 客服的 run 按「会话」命名而不是 run_id：同一会话连问几句
+                # 在界面是同一组，排查"为什么第三句答错了"能顺着看下来。
+                cfg = graph_config(
+                    run_id,
+                    run_name=f"check.ask:{session_id}",
+                    tags=("check", "kefu"),
+                    metadata={
+                        "run_id": run_id,
+                        "session_id": session_id,
+                        "employee_id": viewer.employee_id,
+                        "role": viewer.role,
+                    },
+                    recursion_limit=RECURSION_LIMIT,
                 )
+                with agent_context(CHECK, identity=cfg):
+                    final = await self.graph.ainvoke(state, cfg)
                 await self._save(session_id, viewer, memory, question, final)
         finally:
             # 放在锁外面：抢锁失败（SessionBusy）时也要收掉这个 run_id 的痕迹。

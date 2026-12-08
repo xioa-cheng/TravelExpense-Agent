@@ -21,6 +21,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.observability.tracing import silence_for_tests
+
+silence_for_tests()          # 冒烟默认不上报
+
 from langgraph.types import Command
 
 from app.db.checkpoint import aclose_checkpointer, make_checkpointer

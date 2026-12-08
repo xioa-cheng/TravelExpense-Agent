@@ -27,6 +27,7 @@ from app.errors import DuplicateCase, IdAllocationFailed
 from app.graph.state import NODE_STATUS
 from app.models.case import CaseRecord, CaseResponse, EventRecord, PendingView, SubmitRequest
 from app.models.scope import Viewer
+from app.observability import MAIN, agent_context, graph_config
 from app.timeutil import iso_local
 
 
@@ -42,8 +43,24 @@ class CaseService:
         self.EventDAO = event_dao
 
     @staticmethod
-    def config(case_id: str) -> dict:
-        return {"configurable": {"thread_id": case_id}}
+    def config(case_id: str, *, actor: Viewer | None = None, action: str = "submit") -> dict:
+        """图调用的 config：checkpoint 键 + trace 身份一次给全。
+
+        只给 thread_id 时，LangSmith 里每条 run 都叫「LangGraph」——有追踪但不可用，
+        排查只能按时间戳一张张点开。这里把单号做成 run_name 前缀、把员工与动作放进
+        metadata，界面上就能按 case_id 搜单、按 employee 聚合、按动作筛选。
+        """
+        return graph_config(
+            case_id,
+            run_name=f"case.{action}:{case_id}",
+            tags=("mainchain", action),
+            metadata={
+                "case_id": case_id,
+                "action": action,
+                "employee_id": getattr(actor, "employee_id", ""),
+                "role": getattr(actor, "role", ""),
+            },
+        )
 
     async def submit(self, req: SubmitRequest, actor: Viewer) -> CaseResponse:
         """建单 → 组装图输入 → ainvoke → 落库 → 返回 pending/结果。"""
@@ -66,8 +83,13 @@ class CaseService:
         }
 
         # 模型等待期（N3 最多 4 轮 + N5 一次）在这里让出事件循环：
-        # 同一个 worker 上可以同时挂多笔建单，不会被一笔的模型调用卡住
-        result = await self.graph.ainvoke(initial_state, self.config(case_id))
+        # 同一个 worker 上可以同时挂多笔建单，不会被一笔的模型调用卡住。
+        # agent_context(main)：本 run 树（图 → 节点 → 工具 → RAG → 模型）全报给
+        # 主链路的 key 与 project。identity 同时用于建业务根 run——LangGraph 的
+        # 图 run 会挂到它下面，否则节点/检索/模型各建一条 trace，界面上是散的。
+        config = self.config(case_id, actor=actor)
+        with agent_context(MAIN, identity=config):
+            result = await self.graph.ainvoke(initial_state, config)
         await db_call(self._persist, case_id, result)
         return self._response(case_id, result)
 

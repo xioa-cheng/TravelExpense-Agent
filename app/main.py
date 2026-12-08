@@ -12,19 +12,18 @@ lifespan 把 Runtime 写进全局，deps 在请求期取用；没就绪时统一
 
 from __future__ import annotations
 
-import os
+# LangSmith：必须在任何 langchain / langgraph / langsmith import 之前完成配置。
+# 两个 agent 各有自己的 key 与 project（主链路 / 客服），实际的分区在
+# app/observability.tracing.agent_context 里做；这里只做两件启动期的事：
+#   ① 把 .env.local 的 key 读进环境（该文件 git 忽略，代码里不存明文）
+#   ② 给不经过 agent_context 的路径（评测、离线脚本）留一个默认上报目标
+from app.observability import aflush_tracing, bootstrap_env, load_local_env, status, warm_up
 
-# LangSmith：必须在任何 langchain / langgraph / langsmith import 之前设置。
-# 不要求手动配置环境变量：代码用 os.environ 自适应——检测到 key 才开启上报，
-# 没有 key 就自动关闭 tracing，避免每次调用都打 401 噪音。key 不硬编码、不提交到 Git。
-if os.environ.get("LANGSMITH_API_KEY"):
-    os.environ["LANGSMITH_TRACING"] = "true"
-    os.environ["LANGSMITH_PROJECT"] = "reimbursement-rag"
-else:
-    os.environ["LANGSMITH_TRACING"] = "false"
-# 非 US 区域或自托管时，取消下一行注释并填正确地址：
-# os.environ["LANGSMITH_ENDPOINT"] = "https://eu.api.smith.langchain.com"
+load_local_env()
+bootstrap_env()
+# 非 US 区域或自托管时，在 .env.local 里写 LANGSMITH_ENDPOINT，不要改这里
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -47,11 +46,17 @@ async def lifespan(app: FastAPI):
 
     runtime = await build_runtime()
     set_runtime(runtime)
+    # 预热 LangSmith client：建 Client 会同步 GET /info 探一次服务端能力（几百毫秒），
+    # 放这里由启动路径付掉，免得第一笔业务请求替它等网络。失败只降级，不阻塞启动。
+    warm = await asyncio.to_thread(warm_up)
+    app.state.tracing = warm
     try:
         yield
     finally:
         # 先摘引用再关资源：关的过程中还进来的请求应该看到 503，而不是用半关的池
         set_runtime(None)
+        # flush 必须早于进程退出：run 走后台批量上报，队列还在内存里就直接退出会丢最后一批
+        await aflush_tracing()
         await aclose_runtime(runtime)
 
 
@@ -69,4 +74,9 @@ async def handle_app_error(_request: Request, exc: AppError):
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    """健康检查兼观测自检：每个 agent 报不报、报去哪个 project、为什么不报。
+
+    不在这里真发请求，只看配置——所以即使 LangSmith 挂了，health 仍是 ok
+    且能告诉你"是没配 key 还是被关了"，不用翻日志。
+    """
+    return {"status": "ok", "tracing": status()}

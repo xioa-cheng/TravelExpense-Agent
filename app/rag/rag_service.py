@@ -6,7 +6,7 @@
       → 向量 top10 + BM25 top10
       → RRF 按 chunk_id 融合去重
       → rerank 取 top5
-      → 转 LangSmith Document 格式（@traceable run_type=retriever）
+      → 转 LangSmith Document 格式（observability span, run_type=retriever）
 
 线上只读离线索引（knowledge/index/）；
 向量库 model_id 与当前 Embedder 不一致时报错，要求全量重建。
@@ -19,16 +19,80 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from langsmith import traceable
-
 from app.config import get_section, resolve_path
 from app.models.schemas import Chunk, Clause, LangSmithDoc
+from app.observability import annotate_current_run, span
 from app.rag.embedder.hash_embedder import HashEmbedder
 from app.rag.retriever.bm25 import BM25Index
 from app.rag.retriever.rrf import fuse
 from app.rag.reranker.rule_reranker import RuleReranker
 from app.rag.store.vector_store import VectorStore
 from app.rag.tokenizer import get_tokenizer
+
+# trace 里留多少字正文：够看出"检索偏没偏"，又不至于把制度库整段复制到第三方。
+PREVIEW_CHARS = 160
+
+
+def _args_of(bound) -> dict:
+    """SDK 传给 process_inputs 的是**按参数名打包的 dict**，不是展开的 kwargs。
+
+    取错层不会报错，只会让 trace 上 query 为空——看着像"没上报入参"，
+    实际是取错了层。这个坑一旦踩到，只会在"检索好像没记录"时才被发现。
+    """
+    return bound if isinstance(bound, dict) else {}
+
+
+def _rag_inputs(bound) -> dict:
+    args = _args_of(bound)
+    types = args.get("doc_types")
+    return {
+        "query": str(args.get("query") or ""),
+        # None 与「不传」同义；显式限定类型时要能从 trace 上看出来，
+        # 否则召回为空时分不清是检索词不行还是过滤太窄
+        "doc_types": list(types) if types else None,
+    }
+
+
+def _doc_brief(doc: LangSmithDoc) -> dict:
+    """Document → 证据指针 + 一段预览。
+
+    不整段上报 `page_content`：要看的是"命中哪几条、分数多少"，制度原文在本地
+    索引里就有，没必要为了让 SaaS 好看而复制一份全文。
+    """
+    meta = doc.get("metadata") or {}
+    return {
+        "chunk_id": meta.get("chunk_id", ""),
+        "clause_no": meta.get("clause_no", ""),
+        "doc_type": meta.get("doc_type", ""),
+        "score": meta.get("score"),
+        "preview": str(doc.get("page_content") or "")[:PREVIEW_CHARS],
+    }
+
+
+def _output_of(bound):
+    """取返回值本体：SDK 有时包成 `{"result": X}`，有时直接给 X。"""
+    if isinstance(bound, dict) and "result" in bound:
+        return bound["result"]
+    return bound
+
+
+def _rag_outputs(bound) -> dict:
+    docs = _output_of(bound)
+    if not isinstance(docs, (list, tuple)):
+        return {"raw": str(docs)[:200]}
+    return {"hits": len(docs), "docs": [_doc_brief(d) for d in docs[:8]]}
+
+
+def _stages_outputs(bound) -> dict:
+    """search_stages 返回「阶段名 → 文档列表」，只报各阶段条数。
+
+    四个阶段分开记，是为了回答"召回为空卡在哪一步"——向量没中、BM25 没中、
+    融合丢了还是 rerank 压掉了，三种问题的修法完全不同。
+    """
+    stages = _output_of(bound)
+    if not isinstance(stages, dict):
+        return {"raw": str(stages)[:200]}
+    return {str(k): len(v or []) for k, v in stages.items()}
 
 
 class RagService:
@@ -104,22 +168,35 @@ class RagService:
             score=score,
         )
 
-    @traceable(run_type="retriever")
+    @span("rag.search", run_type="retriever", tags=("rag",),
+          process_inputs=_rag_inputs, process_outputs=_rag_outputs)
     def search(
         self, query: str, doc_types: tuple[str, ...] | None = None
     ) -> list[LangSmithDoc]:
         """统一检索入口：LangSmith Retriever 视图，返回 Document 格式。
 
-        无 API key 时 traceable 静默跳过上报，检索结果不受影响。
+        裸 `@traceable` 时这个 run 叫 `search`，看不出属于谁、查了什么索引；
+        这里显式命名并带上索引版本与命中数——检索质量下滑时，第一个要排除的
+        就是"索引没重建"，而这个事实只能在 trace 上看到。
         """
-        return [self.to_doc(c) for c in self._retrieve(query, doc_types)]
+        docs = [self.to_doc(c) for c in self._retrieve(query, doc_types)]
+        annotate_current_run(
+            rag_index=self._embedder.model_id,
+            rag_top_k=self.top_k,
+            rag_final_k=self.final_k,
+            rag_hits=len(docs),
+        )
+        return docs
 
+    @span("rag.search_stages", run_type="retriever", tags=("rag", "eval"),
+          process_inputs=_rag_inputs, process_outputs=_stages_outputs)
     def search_stages(
         self, query: str, doc_types: tuple[str, ...] | None = None
     ) -> dict[str, list[LangSmithDoc]]:
         """评估专用：返回各阶段命中证据，供 transcript 记录。
 
         不参与业务路由；文档格式与 search() 一致，方便 grader 统一取 metadata。
+        也挂 span，否则"评测里召回掉了"在 LangSmith 上没有迹可循。
         """
         if not self._chunks:
             return {"vector_top10": [], "bm25_top10": [], "fused": [], "reranked": []}

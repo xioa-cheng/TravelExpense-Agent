@@ -27,6 +27,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from app.observability.tracing import silence_for_tests
+
+silence_for_tests()          # 验收默认不上报：假单据的轨迹不进线上 project
+
 from fastapi.testclient import TestClient
 
 from app.main import app

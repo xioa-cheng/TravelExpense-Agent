@@ -27,6 +27,7 @@ from functools import lru_cache
 import httpx
 
 from app.config import get_section
+from app.observability import llm_run
 
 # 连接复用是这里最重要的一条性能约束，不是可选项。
 _LIMITS = httpx.Limits(max_connections=200, max_keepalive_connections=50,
@@ -133,34 +134,46 @@ class LLMClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
 
-    def _check(self, resp: httpx.Response) -> dict:
-        """状态码 + 结构校验：两条失败路径给出可读信息，不把原始 dict 抛给上层。"""
+    def _check(self, resp: httpx.Response) -> tuple[dict, dict]:
+        """状态码 + 结构校验，返回 (message, usage)。
+
+        usage 以前被丢掉了：模型每次调用花了多少 prompt/completion token 只能
+        事后估算。现在带出来交给观测层，`_post/_apost` 的调用方仍然只拿 message。
+        """
         if resp.status_code != 200:
             raise RuntimeError(f"LLM 请求失败 status={resp.status_code}: {resp.text[:200]}")
         data = resp.json()
         try:
-            return data["choices"][0]["message"]
+            return data["choices"][0]["message"], (data.get("usage") or {})
         except (KeyError, IndexError) as exc:
             raise RuntimeError(f"LLM 返回格式异常: {str(data)[:200]}") from exc
 
     def _post(self, payload: dict) -> dict:
-        """同步发 chat/completions，返回 choices[0].message；网络抖动重试。"""
-        last_exc: Exception | None = None
-        for attempt in range(1, self.max_retries + 1):
-            try:
-                resp = shared_client().post(
-                    f"{self.base_url}/chat/completions",
-                    headers=self._headers,
-                    json=payload,
-                    timeout=self.timeout,
-                )
-                return self._check(resp)
-            except httpx.HTTPError as exc:                 # 断连/超时/代理抖动
-                last_exc = exc
-                if attempt < self.max_retries:
-                    time.sleep(self.retry_backoff * (2 ** (attempt - 1)))
-                    continue
-        raise RuntimeError(f"LLM 网络请求失败（重试 {self.max_retries} 次）: {type(last_exc).__name__}: {str(last_exc)[:120]}")
+        """同步发 chat/completions，返回 choices[0].message；网络抖动重试。
+
+        整段包在 `llm_run` 里：一次业务调用=一条 llm run，内部重试次数记在
+        metadata 上，而不是变成一串看起来像"模型被调了两次"的平行 run。
+        """
+        with llm_run(payload) as rec:
+            last_exc: Exception | None = None
+            for attempt in range(1, self.max_retries + 1):
+                try:
+                    resp = shared_client().post(
+                        f"{self.base_url}/chat/completions",
+                        headers=self._headers,
+                        json=payload,
+                        timeout=self.timeout,
+                    )
+                    msg, usage = self._check(resp)
+                    rec.finish(msg, usage)
+                    return msg
+                except httpx.HTTPError as exc:                 # 断连/超时/代理抖动
+                    last_exc = exc
+                    if attempt < self.max_retries:
+                        rec.retry(exc)
+                        time.sleep(self.retry_backoff * (2 ** (attempt - 1)))
+                        continue
+            raise RuntimeError(f"LLM 网络请求失败（重试 {self.max_retries} 次）: {type(last_exc).__name__}: {str(last_exc)[:120]}")
 
     async def _apost(self, payload: dict) -> dict:
         """异步发 chat/completions。
@@ -169,28 +182,32 @@ class LLMClient:
         让出事件循环。等待期间该请求不占线程，一个 worker 可以挂几百个在飞的
         模型调用——这正是异步改造要拿到的那部分并发。
         """
-        last_exc: Exception | None = None
-        for attempt in range(1, self.max_retries + 1):
-            try:
-                sem = _semaphore()
-                if sem is None:
-                    resp = await shared_async_client().post(
-                        f"{self.base_url}/chat/completions",
-                        headers=self._headers, json=payload, timeout=self.timeout,
-                    )
-                else:
-                    async with sem:
+        with llm_run(payload) as rec:
+            last_exc: Exception | None = None
+            for attempt in range(1, self.max_retries + 1):
+                try:
+                    sem = _semaphore()
+                    if sem is None:
                         resp = await shared_async_client().post(
                             f"{self.base_url}/chat/completions",
                             headers=self._headers, json=payload, timeout=self.timeout,
                         )
-                return self._check(resp)
-            except httpx.HTTPError as exc:
-                last_exc = exc
-                if attempt < self.max_retries:
-                    await asyncio.sleep(self.retry_backoff * (2 ** (attempt - 1)))
-                    continue
-        raise RuntimeError(f"LLM 网络请求失败（重试 {self.max_retries} 次）: {type(last_exc).__name__}: {str(last_exc)[:120]}")
+                    else:
+                        async with sem:
+                            resp = await shared_async_client().post(
+                                f"{self.base_url}/chat/completions",
+                                headers=self._headers, json=payload, timeout=self.timeout,
+                            )
+                    msg, usage = self._check(resp)
+                    rec.finish(msg, usage)
+                    return msg
+                except httpx.HTTPError as exc:
+                    last_exc = exc
+                    if attempt < self.max_retries:
+                        rec.retry(exc)
+                        await asyncio.sleep(self.retry_backoff * (2 ** (attempt - 1)))
+                        continue
+            raise RuntimeError(f"LLM 网络请求失败（重试 {self.max_retries} 次）: {type(last_exc).__name__}: {str(last_exc)[:120]}")
 
     # ------------------------------------------------------------------
     # payload / 解析（同步异步共用）

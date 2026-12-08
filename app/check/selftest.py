@@ -347,7 +347,13 @@ async def _run(argv: list[str] | None = None) -> int:
 
     客服 checkpointer 已是纯内存版，没有连接需要关，也就没有"不关会卡住解释器
     关停"的问题——那条 `_CLOSERS` 机制随客服改内存后一并去掉了。
+
+    另外：自测默认不上报。key 配好之后，一次自测会产生几十个假会话的 span，
+    混进真实客服流里会让"这周客服答错了哪些"变得无法归因。
     """
+    from app.observability.tracing import silence_for_tests
+
+    silence_for_tests()
     try:
         return await main(argv)
     finally:

@@ -55,6 +55,7 @@ from app.models.case import (
 )
 from app.models.decision import DecisionRequest, HumanDecisionRecord, allowed_actions
 from app.models.scope import Viewer
+from app.observability import MAIN, agent_context
 from app.services.case_service import CaseService
 from app.timeutil import to_utc_naive
 
@@ -97,7 +98,9 @@ class DecisionService:
 
     async def _decide(self, case_id: str, req: DecisionRequest, actor: Viewer) -> CaseResponse:
         case = await db_call(self._load_case, case_id)
-        config = CaseService.config(case_id)
+        # 同一个 config 既驱动 resume，也决定 trace 身份：
+        # 一次审批对应一条「动作 + 单号」的 run，而不是一坨匿名 LangGraph
+        config = CaseService.config(case_id, actor=actor, action=req.action)
 
         # ---- ① 状态边界：图状态是唯一权威 --------------------------------
         snapshot = await self.graph.aget_state(config)
@@ -156,8 +159,14 @@ class DecisionService:
         return CaseService._response(case_id, result)
 
     async def _resume(self, config: dict, payload: dict[str, Any]) -> dict:
-        """恢复图的唯一入口：await 期间事件循环继续服务其它请求。"""
-        return await self.graph.ainvoke(Command(resume=payload), config)
+        """恢复图的唯一入口：await 期间事件循环继续服务其它请求。
+
+        追踪也只在这里圈一次上下文——所有审批动作都经过这个口，一处覆盖全部，
+        不会出现"某个动作漏了上报"的情况。identity 用同一份 config：业务根 run
+        与图 run 共用名字与 metadata，LangGraph 的树才会挂到根上。
+        """
+        with agent_context(MAIN, identity=config):
+            return await self.graph.ainvoke(Command(resume=payload), config)
 
     # ------------------------------------------------------------------
     # 内部（同步事务片段，统一由 db_call 放进线程执行）
