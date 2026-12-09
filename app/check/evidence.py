@@ -77,3 +77,33 @@ def _get(evidence_id: str) -> dict | None:
 async def get(evidence_id: str) -> dict | None:
     """按 id 取回完整快照（渲染 facts 时才用，不进 prompt）。"""
     return await asyncio.to_thread(_get, evidence_id)
+
+
+def _tools_of(ids: list[str]) -> list[dict]:
+    """按 evidence_id 批量反查"上一轮调了哪些工具"。
+
+    短期记忆里只存了 evidence_id（`EV-xxx`，不含工具名），工具名在 cs_evidence
+    的 tool 列里。之所以不把工具名塞进会话记忆，是因为那会让记忆层多背一份
+    可推导的冗余；只有用户真的问"你调了什么工具"时才按 id 反查一次。
+
+    `order by rowid` 保持插入顺序，否则回答里工具顺序每次都不一样。
+    """
+    ids = [i for i in (ids or []) if i][:8]
+    if not ids:
+        return []
+    placeholders = ",".join("?" * len(ids))
+    conn = connect()
+    try:
+        rows = conn.execute(
+            f"select tool, case_no, summary from cs_evidence"
+            f" where evidence_id in ({placeholders}) order by rowid",
+            tuple(ids),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows]
+
+
+async def tools_of(ids: list[str]) -> list[dict]:
+    """查上一轮的工具调用记录；读盘交给线程，不阻塞事件循环。"""
+    return await asyncio.to_thread(_tools_of, ids)

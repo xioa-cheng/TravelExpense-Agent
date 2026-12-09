@@ -44,6 +44,7 @@ from contextlib import asynccontextmanager, suppress
 from collections.abc import AsyncIterator
 
 from app.check.session import (
+    MAX_TURNS,
     SessionBusy,
     SessionStore,
     SqliteSessionStore,
@@ -139,6 +140,8 @@ def _decode(raw: str | bytes) -> dict:
 class RedisSessionStore:
     """短期记忆热存。接口与 `SqliteSessionStore` 完全一致，装配时互换即可。"""
 
+    max_turns = MAX_TURNS
+
     def __init__(
         self,
         client,
@@ -188,6 +191,11 @@ class RedisSessionStore:
         owner = session_owner(viewer)
         if not owner:                        # 无归属人不落记忆，避免匿名窗口互相串
             return
+
+        # 再截一次：service 层（CheckService._save）已经截过，这里防的是"将来换个
+        # 调用方忘了截"。两个后端必须拿到同一份列表——否则 Redis 会按未截断的
+        # 那份一直涨，与冷备的轮数永远差一截（第 7 轮起 Redis=7、SQLite=6）。
+        turns = list(turns)[-self.max_turns:]
 
         # 冷备先写：它是必成路径（磁盘写），失败就是真故障，不吞。
         await self.fallback.save(

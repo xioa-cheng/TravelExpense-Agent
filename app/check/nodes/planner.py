@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Planner：出"计划草案"，但必查项由代码注入。
+"""Planner：模型自选工具，代码只做闸门、预算与降级。
 
-模型在这层的权力被限定成一件事：**补这个问法还需要什么**（以及把口语化的
-问题改写成检索问句）。必查工具、单号、执行顺序全部由代码定。
+反转后的分工：
+- 模型看 intent + 可用单号 + 上轮缺口/结果，用 function calling 自己挑工具；
+- 代码不再注入"必查项"。模型漏查由 Observer 判证据不足后回退重选，
+  漏选的后果由模型承担——这正是"让模型自己选择调用什么工具"的含义。
+- 模型失败/预算耗尽时退回 plan_required 的固定查法：这是故障安全网，
+  不是常态。签名 `intent_how` 会记下走的是哪条，便于从 trace 里核对。
 
-为什么不让模型全权计划：它会在"查进度"时只调 get_case 就收口，
-漏掉未决事项，答案看起来完整但漏了"等谁处理"。漏查和查错一样是事故，
-区别是漏查更难被发现。
+`plan_required` / `_affordable_cases` 保留为降级路径，逻辑与原版一致。
 """
 
 from __future__ import annotations
@@ -15,13 +17,20 @@ from typing import Any, Callable
 
 from app.check.context import ctx_plan
 from app.check.nodes._util import note, take_llm
-from app.check.tools import TOOL_SPECS
+from app.check.planner_model import cap_by_budget, normalize_calls
+from app.check.tools import TOOL_SPECS, function_schemas
 
 DEFAULT_LIMIT = 5
+# meta 也在这里：问"我们聊了什么"同样不该查库，正常情况下 Understand 已把它
+# 短路到 Answer，这里只是万一没接住时的一道保险，免得空跑一整圈。
+SOCIAL_INTENTS = {"chitchat", "out_of_scope", "unclear", "meta"}
 
 
+# ---------------------------------------------------------------------------
+# 降级路径：模型不可用时的固定查法（不调模型）
+# ---------------------------------------------------------------------------
 def plan_required(intent: str, case_nos: list[str], question: str) -> list[dict]:
-    """代码注入的必查任务。顺序固定：先核心状态，再明细，再规则。"""
+    """模型故障兜底：按意图排必查任务。顺序固定：先核心状态，再明细，再规则。"""
     plan: list[dict] = []
 
     def add(tool: str, case_no: str = "", **args: Any) -> None:
@@ -48,41 +57,18 @@ def plan_required(intent: str, case_nos: list[str], question: str) -> list[dict]
     return plan
 
 
-def _dedupe(plan: list[dict]) -> list[dict]:
-    seen: set[tuple[str, str]] = set()
-    out: list[dict] = []
-    for task in plan:
-        key = (task["tool"], repr(sorted(task["args"].items())))
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(task)
-    return out
-
-
-# 一张单在这个意图下要几次工具调用：必须与 plan_required 的分支一一对应。
-# 不一致的后果不是报错，而是裁错了单还说不清 —— 所以这两处改动要一起改。
 _PER_CASE_CALLS = {"status": 3, "rule_check": 3, "compare": 2, "mixed": 2}
 
 
 def _affordable_cases(intent: str, case_nos: list[str], budget: dict) -> tuple[list[str], list[str]]:
-    """按"单"裁，不按"任务"裁，并把裁掉的单号记成 gap。
-
-    为什么按单裁：预算不够时截任务列表的尾巴，会留下一张"只查了主表、没查未决事项"
-    的半张单——比不查更糟，因为答案里那张单看起来查过了。整单不查 + 明说未查，
-    才是"漏查"该有的样子。
-
-    为什么记账：以前截断发生在 validator 之前，plan 里根本没有被截的任务，于是
-    observer 的 `missing` 算不出缺口、verdict 判 `enough`、答案末尾也不会有提示。
-    问 6 张单只答 4 张，用户无从知道少了谁。
-    """
+    """降级路径专用：按"每单固定调用数"算能核几张单，整单裁并记 gap。"""
     per_case = _PER_CASE_CALLS.get(intent)
-    if not case_nos or per_case is None:      # policy_qa / chitchat 不按单生成任务
+    if not case_nos or per_case is None:
         return list(case_nos), []
 
     cases_limit = int(budget.get("cases_left", 0))
     calls = max(0, int(budget.get("tool_calls_left", 0)))
-    reserved = 1 if intent == "mixed" else 0   # mixed 还要留一次给 search_policy
+    reserved = 1 if intent == "mixed" else 0
     affordable = max(0, (calls - reserved) // per_case)
     keep = min(len(case_nos), cases_limit, affordable)
     kept, dropped = list(case_nos[:keep]), list(case_nos[keep:])
@@ -93,8 +79,22 @@ def _affordable_cases(intent: str, case_nos: list[str], budget: dict) -> tuple[l
         reason = f"本轮最多核对 {cases_limit} 张单"
     else:
         reason = f"工具调用预算 {calls} 次（每张单需 {per_case} 次），最多核对 {affordable} 张单"
-    # 措辞要让 Observer / Answer 的过滤认得（它们按"本轮最多核对"与"预算"取词）
     return kept, [f"{reason}，以下未查：{'、'.join(dropped)}"]
+
+
+# ---------------------------------------------------------------------------
+# 主路径：模型自选
+# ---------------------------------------------------------------------------
+def _prior_summary(state: dict) -> list[dict]:
+    """给模型看的"上轮查过什么"：只带工具名/单号/一句话摘要，不带明细。"""
+    return [
+        {
+            "tool": e.get("tool", ""),
+            "case_no": e.get("case_no", ""),
+            "summary": str(e.get("summary") or "")[:80],
+        }
+        for e in (state.get("evidence_index") or {}).values()
+    ]
 
 
 def make_planner(model: Any) -> Callable[[dict], dict]:
@@ -105,73 +105,56 @@ def make_planner(model: Any) -> Callable[[dict], dict]:
         question = state.get("question", "")
         budget = state.get("budget", {})
         version = int(state.get("plan_version", 0))
-        trace = [note("planner", "required", f"{intent} cases={case_nos}")]
+        gaps: list[str] = list(state.get("gaps") or [])
+        trace: list[dict] = [note("planner", "start", f"{intent} cases={case_nos} v={version}")]
 
-        case_nos, gaps = _affordable_cases(intent, case_nos, budget)
-        if gaps:
-            trace.append(note("planner", "case_capped", gaps[0]))
-        plan = plan_required(intent, case_nos, question)
+        if intent in SOCIAL_INTENTS:
+            # 社交类没有 reply 才走到这里（模型失败/预算耗尽），不查任何工具
+            return {
+                "plan": [], "plan_version": version + 1, "budget": budget,
+                "gaps": gaps, "replan_reason": "", "trace": trace,
+            }
 
-        # 第二次起不再问模型：上一轮的计划被判有问题，重加同样的 extras 只会再错一次
-        if version == 0 and intent != "chitchat":
-            budget, ok = take_llm(budget)
-            if ok and model is not None:
-                try:
-                    draft = await model.achat_json(
-                        ctx_plan(intent, entities, list(state.get("gaps") or []), question)
-                    )
-                    query = str(draft.get("search_query") or "").strip()
-                    extras = [str(x) for x in (draft.get("extra_tools") or [])]
+        selected: list[dict] = []
+        used_model = False
+        budget, ok = take_llm(budget)
+        if ok and model is not None:
+            try:
+                resp = await model.achat_with_tools(
+                    ctx_plan(intent, entities, list(state.get("gaps") or []), question,
+                             _prior_summary(state)),
+                    function_schemas(),
+                )
+                used_model = True
+                selected = resp.get("tool_calls") or []
+                trace.append(note("planner", "llm_selected",
+                                  f"{[c.get('name') for c in selected]}"))
+            except Exception as exc:                   # 模型抖动 → 走代码兜底
+                trace.append(note("planner", "llm_failed", type(exc).__name__))
 
-                    if query:
-                        for task in plan:
-                            if task["tool"] == "search_policy":
-                                task["args"]["query"] = query
-                    for name in extras:
-                        spec = TOOL_SPECS.get(name)
-                        if spec is None or name in ("get_case",):
-                            continue
-                        if spec.needs_case and not case_nos:
-                            continue
-                        if name == "search_policy" and any(t["tool"] == "search_policy" for t in plan):
-                            continue
-                        task_id = f"{name}:{case_nos[0] if spec.needs_case else '-'}:{len(plan)}"
-                        args = {"case_no": case_nos[0]} if spec.needs_case else {}
-                        if name == "search_policy":
-                            args = {"query": query or question}
-                        plan.append({"task_id": task_id, "tool": name, "args": args, "required": False})
-                    trace.append(note("planner", "llm_draft", f"query={query[:40]!r} extras={extras}"))
-                except Exception as exc:
-                    trace.append(note("planner", "llm_failed", type(exc).__name__))
-
-        # 硬预算兜底：偏好的顺序是"必查全排 → 补查按余量排"。补充任务被裁不影响
-        # 结论完整性（它们只是模型建议的额外线索），所以只记 trace 不进 gaps；
-        # 必查任务被裁才是事故，必须把单号说出来。
-        calls_left = max(0, int(budget.get("tool_calls_left", 0)))
-        deduped = _dedupe(plan)
-        required = [t for t in deduped if t.get("required")]
-        optional = [t for t in deduped if not t.get("required")]
-
-        if len(required) <= calls_left:
-            room = calls_left - len(required)
-            plan = required + optional[:room]
-            if len(optional) > room:
-                trace.append(note("planner", "optional_dropped",
-                                  f"{len(optional) - room} 个补充任务因预算未排"))
+        if used_model:
+            plan, new_gaps, gate_trace = normalize_calls(selected, case_nos, budget)
+            trace.extend(gate_trace)
+            gaps.extend(new_gaps)
         else:
-            plan = required[:calls_left]
-            dropped = required[calls_left:]
-            missed = sorted({str(t.get("args", {}).get("case_no") or "") for t in dropped} - {""})
-            gaps.append(
-                f"工具调用预算 {calls_left} 次已用尽，以下未查："
-                + ("、".join(missed) if missed else f"{len(dropped)} 个任务")
-            )
+            # 降级：模型没开工，按旧规则排固定查法，再走同样的预算裁剪
+            trace.append(note("planner", "fallback", "模型不可用，改用固定查法"))
+            case_nos, capped = _affordable_cases(intent, case_nos, budget)
+            gaps.extend(capped)
+            plan = plan_required(intent, case_nos, question)
+
+        plan, cap_gaps, cap_trace = cap_by_budget(plan, case_nos, budget)
+        trace.extend(cap_trace)
+        # 降级路径已经记过整单裁掉的 gap，这里按单号去重，避免同一句话出现两遍
+        for g in cap_gaps:
+            if not any(g in existing or existing in g for existing in gaps):
+                gaps.append(g)
 
         return {
             "plan": plan,
             "plan_version": version + 1,
             "budget": budget,
-            "gaps": gaps,
+            "gaps": list(dict.fromkeys(gaps)),
             "replan_reason": "",
             "trace": trace,
         }

@@ -37,8 +37,81 @@ interface Marker {
   text: string
 }
 
+/**
+ * 会话本地存档（演示用，不动后端）。
+ *
+ * 后端 cs.db 里 760 条会话一直在，丢的只是前端"看得见"：点新会话直接清空屏幕，
+ * 且没有会话列表。这里按 identitySig 分键存 localStorage，做到刷新可恢复、
+ * 新会话后能切回旧的。按身份隔离沿用后端"换人看不到别人会话"的语义。
+ */
+interface SavedConv {
+  id: string
+  firstQuestion: string
+  updatedAt: number
+  sessionId: string | null
+  turns: Turn[]
+  markers: Marker[]
+  contextCase: string[]
+}
+
+interface KefuStore {
+  activeId: string
+  conversations: SavedConv[]
+}
+
+interface ConvData {
+  convId: string
+  turns: Turn[]
+  markers: Marker[]
+  sessionId: string | null
+  contextCase: string[]
+  history: SavedConv[]
+}
+
+const STORE_LIMIT = 20
+const storeKey = (sig: string) => `remit.kefu.store.${sig}`
+const newConvId = () => `conv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+
+function readStore(sig: string): KefuStore | null {
+  if (!sig || sig === 'none') return null
+  try {
+    const raw = localStorage.getItem(storeKey(sig))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as KefuStore
+    return Array.isArray(parsed?.conversations) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function makeActive(d: ConvData): SavedConv {
+  return {
+    id: d.convId,
+    firstQuestion: d.turns.find((t) => !t.pending)?.question ?? '',
+    updatedAt: Date.now(),
+    sessionId: d.sessionId,
+    // 不落"正在核查"的瞬时态，否则刷新后会永远卡在 pending
+    turns: d.turns.filter((t) => !t.pending),
+    markers: d.markers,
+    contextCase: d.contextCase,
+  }
+}
+
+function persistStore(sig: string, d: ConvData) {
+  if (!sig || sig === 'none') return
+  const store: KefuStore = {
+    activeId: d.convId,
+    conversations: [makeActive(d), ...d.history.filter((c) => c.id !== d.convId)].slice(0, STORE_LIMIT),
+  }
+  try {
+    localStorage.setItem(storeKey(sig), JSON.stringify(store))
+  } catch {
+    // 隐私模式下 localStorage 会抛：不影响本次对话，忽略
+  }
+}
+
 export function AssistantPage() {
-  const { identity, requestIdentity, identitySig } = useSession()
+  const { requestIdentity, identitySig } = useSession()
   const [turns, setTurns] = useState<Turn[]>([])
   const [markers, setMarkers] = useState<Marker[]>([])
   const [draft, setDraft] = useState('')
@@ -46,21 +119,47 @@ export function AssistantPage() {
   const [busy, setBusy] = useState(false)
   const [inline, setInline] = useState<string | null>(null)
   const [contextCase, setContextCase] = useState<string[]>([])
+  const [history, setHistory] = useState<SavedConv[]>([])
+  const [activeId, setActiveId] = useState<string>(() => newConvId())
   const listRef = useRef<HTMLDivElement>(null)
-  const lastIdentity = useRef(identitySig)
+  // 存档用的最新快照：用 ref 跟着 state 走，避免把 turns 等塞进 effect 依赖导致反复存档
+  const snapshot = useRef<ConvData>({ convId: activeId, turns: [], markers: [], sessionId: null, contextCase: [], history: [] })
+  snapshot.current = { convId: activeId, turns, markers, sessionId, contextCase, history }
+  // 当前屏幕上的会话"属于哪个身份"的存档。用它区分"身份切换"和"数据变化"两种触发。
+  const storedSig = useRef<string | null>(null)
 
-  // 切换身份：会话记忆按 owner + session 隔离，切人等于换人 → 会话重置，
-  // 但历史消息**保留在屏幕上**，只加一条标记（ux §3-P5-8）
+  // 一个 effect 管两件事，避免多 effect 竞态：
+  //   · 身份变了 → 先把旧会话落盘到旧身份名下，再恢复新身份的会话（按身份隔离）
+  //   · 身份没变 → 数据每次变化都自动存档（刷新可恢复）
   useEffect(() => {
-    if (lastIdentity.current === identitySig) return
-    lastIdentity.current = identitySig
-    setSessionId(null)
-    setContextCase([])
-    setMarkers((prev) => [
-      ...prev,
-      { id: `switch-${Date.now()}`, text: `已切换到 ${identity?.name ?? '新身份'}，客服会话已重置` },
-    ])
-  }, [identitySig, identity])
+    if (storedSig.current !== identitySig) {
+      if (storedSig.current && storedSig.current !== 'none') {
+        persistStore(storedSig.current, snapshot.current)
+      }
+      storedSig.current = identitySig
+      const store = readStore(identitySig)
+      const active = store
+        ? (store.conversations.find((c) => c.id === store.activeId) ?? store.conversations[0])
+        : null
+      if (active) {
+        setActiveId(active.id)
+        setTurns(active.turns)
+        setMarkers(active.markers)
+        setSessionId(active.sessionId)
+        setContextCase(active.contextCase)
+        setHistory(store!.conversations.filter((c) => c.id !== active.id))
+      } else {
+        setActiveId(newConvId())
+        setTurns([])
+        setMarkers([])
+        setSessionId(null)
+        setContextCase([])
+        setHistory([])
+      }
+      return
+    }
+    persistStore(identitySig, snapshot.current)
+  }, [identitySig, turns, markers, sessionId, contextCase, history, activeId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const send = async (raw?: string) => {
     const question = (raw ?? draft).trim()
@@ -101,6 +200,34 @@ export function AssistantPage() {
     }
   }
 
+  // 切回一条历史会话：当前会话先落进历史，再把目标会话读到屏幕。
+  const openConv = (target: SavedConv) => {
+    const current = makeActive(snapshot.current)
+    const nextHistory = [current, ...history.filter((c) => c.id !== target.id && c.id !== current.id)]
+    setHistory(nextHistory)
+    setActiveId(target.id)
+    setTurns(target.turns)
+    setMarkers(target.markers)
+    setSessionId(target.sessionId)
+    setContextCase(target.contextCase)
+    setInline(null)
+    window.setTimeout(() => listRef.current?.scrollTo({ top: 0 }), 30)
+  }
+
+  // 新会话：把当前会话存进历史，屏幕清空起一页新的（不再让记录直接消失）
+  const startNewConv = () => {
+    if (turns.length > 0 || markers.length > 0) {
+      const current = makeActive(snapshot.current)
+      setHistory([current, ...history.filter((c) => c.id !== current.id)].slice(0, STORE_LIMIT - 1))
+    }
+    setActiveId(newConvId())
+    setTurns([])
+    setMarkers([])
+    setSessionId(null)
+    setContextCase([])
+    setInline(null)
+  }
+
   return (
     <FlowPage>
       <div className="mx-auto max-w-[840px]">
@@ -108,6 +235,7 @@ export function AssistantPage() {
           <h1 tabIndex={-1} className="text-title text-ink-primary">客服对话</h1>
           <span className="mono text-mono text-ink-tertiary">
             agent: check · project: kefu · 会话 {sessionId ?? '新会话'}
+            {history.length > 0 ? ` · 历史 ${history.length}` : ''}
           </span>
         </div>
         <p className="mt-2 text-caption text-ink-secondary">
@@ -202,11 +330,37 @@ export function AssistantPage() {
         <p className="mt-2 text-mono mono text-ink-tertiary">
           连续追问会沿用同一会话（session_id）。两轮之间至少间隔 2 秒，否则后端会返回"上一轮还在处理"。
         </p>
-        <div className="mt-2">
-          <TextLink onClick={() => { setTurns([]); setMarkers([]); setSessionId(null); setContextCase([]) }}>
-            新会话
-          </TextLink>
+        <div className="mt-2 flex items-center gap-4">
+          <TextLink onClick={startNewConv}>新会话</TextLink>
+          <span className="text-caption text-ink-tertiary">切新会话后可在下面切回旧的，刷新页面也不会丢</span>
         </div>
+
+        {history.length > 0 ? (
+          <div className="mt-4">
+            <p className="mono text-mono text-ink-tertiary">历史会话（本机保存，按身份隔离）</p>
+            <ul className="mt-2 space-y-1">
+              {history.map((conv) => (
+                <li key={conv.id}>
+                  <button
+                    type="button"
+                    onClick={() => openConv(conv)}
+                    className="flex w-full items-baseline justify-between rounded-sm border border-line-subtle bg-surface px-3 py-2 text-left text-caption text-ink-secondary hover:bg-hover"
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {conv.firstQuestion || '（空会话）'}
+                      <span className="mono ml-2 text-mono text-ink-tertiary">
+                        {conv.turns.length} 轮 · {conv.sessionId ?? '未开始'}
+                      </span>
+                    </span>
+                    <span className="mono ml-2 shrink-0 text-mono text-ink-tertiary">
+                      {new Date(conv.updatedAt).toLocaleString('zh-CN')}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
     </FlowPage>
   )

@@ -28,8 +28,10 @@ class CheckState(TypedDict, total=False):
     session: dict                # 短期记忆快照：turns / entities / last_answer
 
     # understand
-    intent: str                  # status | compare | rule_check | policy_qa | mixed | chitchat
-    intent_how: str              # rules | llm | fallback
+    intent: str                  # status | compare | rule_check | policy_qa | mixed
+                                 # | chitchat | out_of_scope | unclear | meta
+    intent_how: str              # l0_rule | l1_meta | l2_lite | l3_full | fallback | rules
+    intent_reply: str            # 社交类的一句回应；meta 由代码按会话记录生成
     entities: dict               # case_nos / city / grade / days
     unresolved: list[str]
 
@@ -76,6 +78,7 @@ def new_state(*, run_id: str, viewer: dict, session_id: str, question: str, sess
         "session": session,
         "intent": "",
         "intent_how": "",
+        "intent_reply": "",
         "entities": {},
         "unresolved": [],
         "plan": [],

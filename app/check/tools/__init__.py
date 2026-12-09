@@ -119,6 +119,26 @@ def catalog() -> str:
     return "\n".join(f"- {s.name}：{s.description}" for s in TOOL_SPECS.values())
 
 
+def function_schemas() -> list[dict]:
+    """给模型 function calling 的 tools 参数（OpenAI 兼容格式）。
+
+    与 TOOL_SPECS 同源：模型看到的 schema 和 Validator 放行的白名单来自同一张表，
+    不会出现"模型能选但校验不认"或反之的错位。additionalProperties=False 让模型
+    填不出白名单外的参数。
+    """
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": spec.schema(),
+            },
+        }
+        for spec in TOOL_SPECS.values()
+    ]
+
+
 def _iter_py(directory: Path):
     return sorted(p for p in directory.rglob("*.py") if "__pycache__" not in p.parts)
 

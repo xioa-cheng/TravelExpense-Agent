@@ -125,6 +125,9 @@ class CheckService:
             "answer": final.get("answer_text", ""),
             "verdict": final.get("verdict", ""),
             "intent": final.get("intent", ""),
+            # 意图判定走了哪一层（l0_rule / l1_meta / l2_lite / l3_full / fallback）。
+            # 对外暴露是为了能统计各层命中率——分层是否划算，要靠这个数说话。
+            "intent_how": final.get("intent_how", ""),
             "entities": final.get("entities", {}),
             "tool_calls": len(final.get("plan") or []),
             "evidence_ids": list((final.get("evidence_index") or {}).keys()),
@@ -143,11 +146,24 @@ class CheckService:
             entities["case_nos"] = confirmed[:2]
         turns = list(memory.get("turns") or [])
         turns.append({"q": question, "a": (final.get("answer_text") or "")[:400]})
+        # 截断必须在这里做，而不是只让存储层各截一次。
+        # 原因是一个真实的 bug：`session._save` 里的 `turns[-max_turns:]` 是重新绑定
+        # 局部变量，切片产生新 list，调用方传进 store.save 的那个 list 一条没少。
+        # SQLite 内部截了、Redis 用原来那份写，于是 Redis 里每轮 +1 永不回收，
+        # 与冷备的轮数永远对不上。在这里截一次，两个后端拿到的是同一份。
+        limit = int(getattr(self.store, "max_turns", 6) or 6)
+        turns = turns[-limit:]
         # 只记引用编号，不记条款正文与工具原文：正文留在 evidence/知识库，按 id 取。
         prev_clauses = [
             c.get("clause_no", "") for c in (facts.get("policy") or []) if c.get("clause_no")
         ][:5]
         prev_evidence_ids = list((final.get("evidence_index") or {}).keys())[:8]
+        if not prev_evidence_ids:
+            # 本轮没查库（闲聊、问历史）时保留"最近一次查库"的证据编号。
+            # 否则用户查完单、问过一轮"我刚才说啥"、再问"你调了什么工具"，
+            # 会答成"没查库"——他问的明明是查单那次。这个字段的语义是
+            # 「最近一次查库用了什么」，不是「上一轮用了什么」。
+            prev_evidence_ids = list(memory.get("prev_evidence_ids") or [])[:8]
         await self.store.save(
             session_id=session_id,
             viewer={

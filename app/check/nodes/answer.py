@@ -34,11 +34,16 @@ def make_answer(model: Any) -> Callable[[dict], dict]:
         intent = state.get("intent", "")
         results = dict(state.get("results") or {})
 
-        if intent == "chitchat" and not results:
+        if intent in ("chitchat", "out_of_scope", "unclear", "meta") and not results:
+            # 模型主判时，Understand 已写好一句自然回应并放在 answer_text 里，
+            # 上面第一个分支就返回了。能走到这里只有两种情况：模型失败/预算耗尽，
+            # 或模型没给 reply——此时退回写死的能力清单，绝不让客服白屏。
+            # meta 例外：它的回答由代码按会话记录生成，正常情况下也已在
+            # answer_text 里；走到这里说明会话里确实没有可复述的内容。
             return {
                 "answer_facts": {"intent": intent, "cases": [], "policy": [], "rules": []},
                 "answer_text": HELP,
-                "trace": [note("answer", "help", "闲聊/无法归类，返回能力清单")],
+                "trace": [note("answer", "help", "闲聊/无关/含糊，返回能力清单")],
             }
 
         facts, facts_md = render(intent, results)

@@ -41,6 +41,7 @@ from typing import Protocol
 from app.db.check_store import connect
 
 DEFAULT_TTL_MINUTES = 120
+MAX_TURNS = 6                 # 存储上限：两个后端共用这一个数，不许各写一份
 TIME_FMT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -138,7 +139,7 @@ def _save(
     last_answer: str,
     prev_clauses: list[str] | None = None,
     prev_evidence_ids: list[str] | None = None,
-    max_turns: int = 6,
+    max_turns: int = MAX_TURNS,
 ) -> None:
     owner = session_owner(viewer)
     if not owner:                       # 无归属人不落记忆，避免匿名窗口互相串
@@ -175,7 +176,7 @@ def _save(
 
 
 class SqliteSessionStore:
-    max_turns = 6
+    max_turns = MAX_TURNS
 
     def describe(self) -> dict:
         return {"backend": "sqlite", "ttl_seconds": _ttl_minutes() * 60}

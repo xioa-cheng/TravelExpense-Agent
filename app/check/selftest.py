@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 import time
 
@@ -40,9 +41,15 @@ TEST_PREFIX = "cs:test:"
 
 
 class StubModel:
-    """确定性假模型：只认任务标记，不做任何推理。链路本身必须能靠它跑通。"""
+    """确定性假模型：按任务标记给出"模型会怎么选"的合理回答，不做真推理。
 
-    intent_table = {"需要我做什么": "status", "帮我看看": "status"}
+    反转后它必须支持 function calling，否则自测会全部落到降级路径，
+    测不到"模型自选工具"这条主线。这里的选法刻意与旧的 plan_required 不一样
+    （例如 status 只调 get_case 不调 timeline），这样一旦主路径没生效、
+    走了降级，断言就会失败——用差异反过来证明新路径确实在跑。
+    """
+
+    intent_table = {"需要我做什么": "status", "帮我看看": "status", "随便看看": "unclear"}
 
     async def achat_json(self, messages: list[dict], *, temperature: float = 0.0) -> dict:
         system = messages[0]["content"]
@@ -50,11 +57,49 @@ class StubModel:
         if "[TASK:INTENT]" in system:
             for key, value in self.intent_table.items():
                 if key in user:
-                    return {"intent": value, "city": "", "days": 0}
-            return {"intent": "", "city": "", "days": 0}
-        if "[TASK:PLAN]" in system:
-            return {"search_query": "", "extra_tools": []}
+                    return {"intent": value, "city": "", "days": 0, "reply": ""}
+            # 关键词规则给 hint，stub 顺着 hint 判；含糊到没 hint 就判闲聊
+            import re as _re
+            m = _re.search(r"规则线索=(\w+)", user)
+            hint = m.group(1) if m else ""
+            if hint in ("status", "compare", "rule_check", "policy_qa", "mixed"):
+                return {"intent": hint, "city": "", "days": 0, "reply": ""}
+            return {"intent": "chitchat", "city": "", "days": 0,
+                    "reply": "我只做只读核查，给我单号就能帮你查。"}
+        if "[TASK:OBSERVE]" in system:
+            # 模型判"够不够"：stub 一律认为够（验证的是图能跑通，不是判断力）
+            return {"enough": True, "reason": "stub 认为已够"}
         return {}
+
+    async def achat_with_tools(
+        self, messages: list[dict], tools: list[dict], *, temperature: float = 0.0
+    ) -> dict:
+        import json as _json
+        system = messages[0]["content"]
+        user = messages[-1]["content"]
+        if "[TASK:PLAN]" not in system:
+            return {"content": "", "tool_calls": []}
+        try:
+            payload = _json.loads(user)
+        except (ValueError, TypeError):
+            return {"content": "", "tool_calls": []}
+        intent = str(payload.get("intent") or "")
+        cases = list(payload.get("可用单号") or [])
+        calls: list[dict] = []
+
+        def add(name: str, args: dict) -> None:
+            calls.append({"id": f"stub_call_{len(calls)}", "name": name, "arguments": args})
+
+        # stub 的"自主选择"：status 只查 get_case（与降级路径的 3 项不同），
+        # 专门用来证明走的是模型自选分支。
+        if intent in ("status", "compare", "rule_check", "mixed"):
+            for case_no in cases:
+                add("get_case", {"case_no": case_no})
+                if intent in ("rule_check", "mixed"):
+                    add("check_rules", {"case_no": case_no})
+        if intent in ("policy_qa", "mixed"):
+            add("search_policy", {"query": str(payload.get("本轮问题") or "差旅报销")})
+        return {"content": "", "tool_calls": calls}
 
     async def achat(self, messages: list[dict], *, temperature: float = 0.0) -> str:
         return "（stub 叙述）" if "[TASK:ANSWER]" in messages[0]["content"] else ""
@@ -184,6 +229,8 @@ async def main(argv: list[str] | None = None) -> int:
             case_no in out["answer"] and expected["status"] in out["answer"] and out["verdict"] == "enough",
             f"{out['intent']} / {out['tool_calls']} 次工具",
         )
+        # L0：有单号 + 只有状态词，规则就能定，这一次不该请模型判意图
+        checker.check(f"L0 锁定 {case_no}", out["intent_how"] == "l0_rule", out["intent_how"])
 
     # 2. 越权与不存在：同一句话
     foreign = _foreign_case()
@@ -218,10 +265,93 @@ async def main(argv: list[str] | None = None) -> int:
     checker.check("制度问答 → 带条款号", "条款" in out["answer"] and out["verdict"] in ("enough", "terminal_failed"),
                   f"{out['intent']} / {out['tool_calls']} 次工具")
 
-    # 7. 闲聊 → 能力清单，不去查库
+    # 7. 闲聊 → 一句自然回应，不去查库。
+    #    这里刻意不绑定具体措辞：原断言要求出现"只读核查"四个字，等于把模型的
+    #    用词当成了契约——它换成"我可以帮你查进度"就误报。要验的是"判对了、
+    #    没查库、没白屏、没说'查不到'"，这三件事才是不该退让的。
     out = await ask("你好")
-    checker.check("闲聊 → 能力清单", out["intent"] == "chitchat" and "只读核查" in out["answer"],
-                  f"{out['intent']} / {out['tool_calls']} 次工具")
+    checker.check(
+        "闲聊 → 自然回应且不查库",
+        out["intent"] == "chitchat" and out["tool_calls"] == 0
+        and len(out["answer"]) >= 8 and "查不到" not in out["answer"],
+        f"{out['intent']}/{out['intent_how']} {out['answer'][:40]}",
+    )
+
+    # 7b. 元问题（L1）：问"我们聊过什么"必须照实复述，绝不能说"看不到"
+    sid_meta = f"S-selftest-meta-{int(time.time() * 1000)}"
+    await ask(f"{case_ids[0]} 现在到哪一步了？", session_id=sid_meta)
+    out = await ask("我上次和你说什么了？", session_id=sid_meta)
+    checker.check(
+        "元问题 → 复述上一轮而非否认记忆",
+        out["intent"] == "meta" and out["intent_how"] == "l1_meta"
+        and case_ids[0] in out["answer"] and "看不到" not in out["answer"],
+        f"{out['intent']}/{out['intent_how']} {out['answer'][:50]}",
+    )
+
+    # 7c. 元问题（L1）：问"调了哪些工具"按 cs_evidence 反查，说人话不吐内部名
+    sid_tool = f"S-selftest-tool-{int(time.time() * 1000)}"
+    await ask(f"{case_ids[0]} 现在到哪一步了？", session_id=sid_tool)
+    out = await ask("你上次调用了哪些工具？", session_id=sid_tool)
+    checker.check(
+        "元问题 → 说出上次的工具",
+        out["intent"] == "meta" and "查单据状态" in out["answer"] and "get_case" not in out["answer"],
+        out["answer"][:60],
+    )
+
+    # 7c-2. 连问两次历史不能套娃：第二轮必须跳过上一轮的复述，回到实质内容
+    sid_nest = f"S-selftest-nest-{int(time.time() * 1000)}"
+    await ask(f"{case_ids[0]} 现在到哪一步了？", session_id=sid_nest)
+    await ask("我上次和你说什么了？", session_id=sid_nest)
+    out = await ask("之前我问你哪些东西了？", session_id=sid_nest)
+    checker.check(
+        "连问历史 → 不套娃复述",
+        out["intent"] == "meta"
+        and out["answer"].count("我答的是") <= 1   # 套娃会让"我答的是"出现两次以上
+        and case_ids[0] in out["answer"],
+        f"{out['intent']}/{out['intent_how']} {out['answer'][:70]}",
+    )
+
+    # 7c-3. 中间夹一轮"问历史"，再问"调了什么工具"，仍要答出查过的工具
+    sid_tool2 = f"S-selftest-tool2-{int(time.time() * 1000)}"
+    await ask(f"{case_ids[0]} 现在到哪一步了？", session_id=sid_tool2)
+    await ask("我刚才说什么了", session_id=sid_tool2)
+    out = await ask("你上次调用了哪些工具", session_id=sid_tool2)
+    checker.check(
+        "夹问历史后问工具 → 仍答出查库工具",
+        out["intent"] == "meta" and "查单据状态" in out["answer"],
+        f"{out['intent']}/{out['intent_how']} {out['answer'][:60]}",
+    )
+
+    # 7c-4. 只有寒暄时问历史：不把"你好"当成上次聊的正事，直接引导
+    sid_hello = f"S-selftest-hello-{int(time.time() * 1000)}"
+    await ask("你好", session_id=sid_hello)
+    out = await ask("历史对话", session_id=sid_hello)
+    checker.check(
+        "寒暄后问历史 → 说明只有寒暄并引导",
+        out["intent"] == "meta" and out["intent_how"] == "l1_meta"
+        and "看不到" not in out["answer"]
+        and "还没聊到" in out["answer"] and "你问的是「你好」" not in out["answer"],
+        f"{out['intent']}/{out['intent_how']} {out['answer'][:60]}",
+    )
+
+    # 7e. 无单号问制度：直接答制度，不能反过来追单号（"问 A 答 B"）
+    out = await ask("住宿超标了能报吗")
+    checker.check(
+        "无单号问制度 → 答制度不追问单号",
+        out["intent"] == "policy_qa" and "请把要查的单号" not in out["answer"],
+        f"{out['intent']}/{out['intent_how']} {out['answer'][:40]}",
+    )
+
+    # 7d. 含糊：不管判成 unclear 还是 chitchat，都必须给引导、不查库、不许说"查不到"。
+    #     真模型对"随便看看"会摇摆（有的判含糊、有的判闲聊），两者体验都成立，
+    #     所以这里验体验、不验标签；L4 的固定话术另用确定性用例单测（见第 16 项）。
+    out = await ask("随便看看")
+    checker.check(
+        "含糊 → 给引导且不查库",
+        out["intent"] in ("unclear", "chitchat") and out["tool_calls"] == 0
+        and len(out["answer"]) >= 8 and "查不到" not in out["answer"],
+        f"{out['intent']}/{out['intent_how']} {out['answer'][:30]}",
+    )
 
     # 8. 多轮指代：第二轮"那这单呢"要接上第一轮的单号
     sid = f"S-selftest-{int(time.time() * 1000)}"
@@ -308,6 +438,27 @@ async def main(argv: list[str] | None = None) -> int:
     out = await ask("那这单呢？", session_id=sid_own)
     checker.check("过期后 → 不继承", case_ids[0] not in out["answer"], out["answer"][:40])
 
+    # 13.5 轮数封顶：连续 7 轮之后，热存与冷备的轮数必须一致且不超过 6。
+    # 这是一条真实的回归：`service._save` 曾经把**未截断**的 turns 交给
+    # RedisSessionStore——SQLite 在内部切了、Redis 拿原来那份写，于是第 7 轮起
+    # Redis=7、第 8 轮 8……一直涨，与冷备永远对不上。断言放在这里，是因为
+    # 它只能通过"连续多轮 + 两个后端都看一眼"才暴露，单轮用例照不出来。
+    sid_cap = f"S-selftest-cap-{int(time.time() * 1000)}"
+    for _ in range(7):
+        await ask(f"{case_ids[0]} 到哪了？", session_id=sid_cap)
+    key_cap = session_key(owner, sid_cap)
+    conn = connect()
+    try:
+        cap_row = conn.execute("select turns from cs_session where session_id=?", (key_cap,)).fetchone()
+        n_cold = len(json.loads(cap_row["turns"])) if cap_row and cap_row["turns"] else 0
+    finally:
+        conn.close()
+    checker.check("多轮后冷备封顶 ≤6", n_cold <= 6, f"{n_cold} 条")
+    if hasattr(store, "client"):
+        raw = await store.client.get(store.key(owner, sid_cap))
+        n_hot = len(json.loads(raw)["turns"]) if raw else 0
+        checker.check("热存与冷备轮数一致", n_hot == n_cold, f"Redis {n_hot} / SQLite {n_cold}")
+
     # 14. 上轮引用只落编号：evidence_id 有值，条款正文不进会话
     checker.check(
         "上轮 evidence_id 已落会话",
@@ -336,6 +487,132 @@ async def main(argv: list[str] | None = None) -> int:
 
     avg = sum(tool_calls) / max(1, len(tool_calls))
     checker.check("平均工具调用 ≤5", avg <= 5, f"{avg:.1f} 次/轮")
+
+    # 16. 分层判定的边界（纯函数，直接喂句子，不依赖模型）
+    from app.check.text import high_confidence, is_meta_question
+
+    layered = [
+        ("有单号+状态词 → 直接定", high_confidence("SMOKE001 到哪了", ["SMOKE001"]), "status"),
+        ("有单号+规则词 → 直接定", high_confidence("SMOKE001 有没有超标的问题", ["SMOKE001"]), "rule_check"),
+        ("规则词+制度词 → mixed", high_confidence("SMOKE001 有没有超标，按制度能报吗", ["SMOKE001"]), "mixed"),
+        ("无单号+制度词 → policy_qa", high_confidence("住宿超标了还能不能报销？", []), "policy_qa"),
+        ("无单号+口语'能报' → policy_qa", high_confidence("住宿超标了能报吗", []), "policy_qa"),
+        ("无单号但有指代 → 上抛要单号", high_confidence("我这单能报吗", []), None),
+        ("无单号无信号 → 上抛模型", high_confidence("帮我看看", []), None),
+        ("问候 → 上抛模型", high_confidence("你好", []), None),
+    ]
+    for name, got, want in layered:
+        checker.check(name, got == want, f"{got} / 期望 {want}")
+
+    meta_probe = [
+        ("问历史 → meta", is_meta_question("我上次和你说什么了", []), True),
+        ("问工具 → meta", is_meta_question("你上次调用了哪些工具", []), True),
+        ("'历史对话' → meta", is_meta_question("历史对话", []), True),
+        ("'我跟你说什么了' → meta", is_meta_question("我跟你说什么了", []), True),
+        ("'你说啥了' → meta", is_meta_question("你说啥了", []), True),
+        ("'之前我问你哪些东西' → meta", is_meta_question("之前我问你哪些东西了", []), True),
+        ("'我问过你什么' → meta", is_meta_question("我问过你什么", []), True),
+        ("业务追问含'上次' → 不是 meta", is_meta_question("上次说的那张单到哪了", []), False),
+        ("业务提问含'跟我说' → 不是 meta", is_meta_question("跟我说道说道啥叫超标", []), False),
+        ("业务提问含'之前' → 不是 meta", is_meta_question("之前问过超标标准，能不能报", []), False),
+        ("有单号 → 不是 meta", is_meta_question("还记得 SMOKE001 吗", ["SMOKE001"]), False),
+    ]
+    for name, got, want in meta_probe:
+        checker.check(name, got == want, f"{got} / 期望 {want}")
+
+    # 对话段截断方向：预算不足时必须丢最老的，不能丢最新一轮。
+    # 守的是 fit() 从末尾截的陷阱——user 消息里对话按"老→新"排列，
+    # 从末尾截会砍掉"刚才说的话"，表现就像突然失忆。
+    from app.check.context import BUDGETS, UNDERSTAND_WINDOW, _history_block, ctx_understand
+
+    long_turns = [
+        {"q": f"第{i}轮问题：SMOKE00{i} 现在到哪一步了", "a": f"第{i}轮答案：单据处于申报状态"}
+        for i in range(1, 5)
+    ]
+    block = _history_block(long_turns, 200)
+    checker.check(
+        "对话超预算 → 丢最老留最新",
+        "第4轮" in block and "第1轮" not in block and len(block.encode("utf-8")) <= 200,
+        f"装入 {block.count('问：')} 轮 / {len(block.encode('utf-8'))} 字节",
+    )
+    msg = ctx_understand(
+        "住宿超标了还能不能按标准报销，" * 8,
+        long_turns,
+        {"case_nos": ["SMOKE001"]},
+        last_answer="结论" * 60,
+        prev_clauses=[f"第{i}条" for i in range(1, 8)],
+        hint="规则线索=rule_check(命中3)",
+    )
+    body = msg[1]["content"]
+    checker.check(
+        "极端输入不超预算、不被整体截断",
+        len(body.encode("utf-8")) <= BUDGETS["understand"]
+        and "已截短" not in body
+        and UNDERSTAND_WINDOW == 4
+        and "第4轮" in body,
+        f"{len(body.encode('utf-8'))} / {BUDGETS['understand']} 字节",
+    )
+
+    # L4 固定话术：直接喂一个"判成 unclear 并自带一句自编话术"的假模型，
+    # 验的是"节点会不会丢掉模型那句、换成固定三选项"。用确定性用例而不用真模型，
+    # 是因为真模型对"随便看看"时判含糊时判闲聊，靠它验这条测试会飘。
+    from app.check.nodes.understand import make_understand
+
+    class _UnclearModel:
+        async def achat_json(self, messages, *, temperature: float = 0.0) -> dict:
+            return {"intent": "unclear", "city": "", "days": 0, "reply": "我自编的一句"}
+
+    probe = await make_understand(_UnclearModel())(
+        {"question": "随便看看", "session": {}, "budget": {"llm_left": 5}}
+    )
+    checker.check(
+        "判成 unclear → 用固定选项而非模型话术",
+        probe["intent"] == "unclear"
+        and "查单据状态与卡点" in probe["answer_text"]
+        and "我自编的一句" not in probe["answer_text"]
+        and probe["verdict"] == "need_user_input",
+        probe["answer_text"][:24].replace("\n", " "),
+    )
+
+    # 17. 模型自选工具的安全闸门（纯函数，直接喂"模型的输出"，不依赖模型）
+    from app.check.planner_model import normalize_calls
+
+    budget_probe = {"cases_left": 5, "tool_calls_left": 18}
+    fake_calls = [
+        {"name": "get_case", "arguments": {"case_no": case_ids[0], "state": "hack"}},
+        {"name": "delete_case", "arguments": {"case_no": case_ids[0]}},
+        {"name": "get_case", "arguments": {"case_no": "FAKE9999"}},
+        {"name": "search_policy", "arguments": {"query": "住宿标准"}},
+        {"name": "get_case", "arguments": {"case_no": case_ids[0]}},
+    ]
+    tasks, probe_gaps, _ = normalize_calls(fake_calls, [case_ids[0]], budget_probe)
+    tool_names = [t["tool"] for t in tasks]
+    checker.check(
+        "模型选白名单外工具被拦",
+        "delete_case" not in tool_names and any("不在白名单" in g for g in probe_gaps),
+        str(tool_names),
+    )
+    checker.check(
+        "模型编单号被拦",
+        all(str(t["args"].get("case_no", "")) != "FAKE9999" for t in tasks)
+        and any("FAKE9999" in g for g in probe_gaps),
+        str(probe_gaps),
+    )
+    checker.check(
+        "模型多塞的参数被剥掉",
+        all("state" not in t["args"] for t in tasks),
+        str([t["args"] for t in tasks]),
+    )
+    checker.check(
+        "同参数重复调用被合并",
+        len([t for t in tasks if t["tool"] == "get_case" and t["args"].get("case_no") == case_ids[0]]) == 1,
+        str(tool_names),
+    )
+    checker.check(
+        "模型自选路径确实生效（status 只查 1 项）",
+        any(n == 1 for n in tool_calls[:3]),
+        f"前3轮工具数 {tool_calls[:3]}",
+    )
 
     print(f"\n  模型：{args.model}　记忆：{args.memory}　问句：{len(tool_calls)} 轮")
     return 1 if checker.report() else 0

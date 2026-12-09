@@ -52,14 +52,17 @@ def build_check_graph(model: Any, rag: Any = None, checkpointer: Any = None):
     graph.add_node("planner", make_planner(model))
     graph.add_node("validator", make_validator())
     graph.add_node("act", make_act(rag))
-    graph.add_node("observer", make_observer())
+    graph.add_node("observer", make_observer(model))
     graph.add_node("answer", make_answer(model))
     graph.add_node("audit", make_audit())
 
     graph.set_entry_point("understand")
+    # 三种直达 Answer 的情况：① 缺单号要追问；② 模型写好一句回应的社交类意图。
+    # 后者不再空跑 planner→validator→act→observer 四个节点（原来闲聊也走一整圈，
+    # 既烧预算又让答案绕回写死的 HELP）。
     graph.add_conditional_edges(
         "understand",
-        lambda s: "answer" if s.get("unresolved") else "planner",
+        lambda s: "answer" if (s.get("unresolved") or s.get("answer_text")) else "planner",
         {"answer": "answer", "planner": "planner"},
     )
     graph.add_edge("planner", "validator")
